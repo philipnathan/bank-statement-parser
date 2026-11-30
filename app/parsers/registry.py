@@ -27,9 +27,11 @@ from typing import Literal
 from app.domain.errors import UnsupportedBank
 from app.parsers.base import Parser
 from app.parsers.bca import BCAParser
+from app.parsers.bni import BNIParser
 
 PARSERS: dict[str, type[Parser]] = {
     "BCA": BCAParser,
+    "BNI": BNIParser,
 }
 
 ALIASES: dict[str, str] = {
