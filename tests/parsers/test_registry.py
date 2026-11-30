@@ -95,6 +95,7 @@ def test_registry_contains_registered_text_parsers() -> None:
         "OCTOBIZ",
         "PERMATA",
         "PERMATA_NEW",
+        "MANDIRI",
         "MEGA",
     }
     assert codes <= set(PARSERS)

@@ -31,6 +31,7 @@ from app.parsers.bni import BNIParser
 from app.parsers.bpjs import BpjsParser
 from app.parsers.cimb import CimbParser
 from app.parsers.cimb_v2 import CimbV2Parser
+from app.parsers.mandiri import MandiriParser
 from app.parsers.mega import MegaParser
 from app.parsers.octobiz import OctobizParser
 from app.parsers.permata import PermataParser
@@ -45,6 +46,7 @@ PARSERS: dict[str, type[Parser]] = {
     "OCTOBIZ": OctobizParser,
     "PERMATA": PermataParser,
     "PERMATA_NEW": PermataNewParser,
+    "MANDIRI": MandiriParser,
     "MEGA": MegaParser,
 }
 
