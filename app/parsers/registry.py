@@ -28,6 +28,7 @@ from app.domain.errors import UnsupportedBank
 from app.parsers.base import Parser
 from app.parsers.bca import BCAParser
 from app.parsers.bni import BNIParser
+from app.parsers.bpjs import BpjsParser
 from app.parsers.mega import MegaParser
 from app.parsers.permata import PermataParser
 from app.parsers.permata_new import PermataNewParser
@@ -35,6 +36,7 @@ from app.parsers.permata_new import PermataNewParser
 PARSERS: dict[str, type[Parser]] = {
     "BCA": BCAParser,
     "BNI": BNIParser,
+    "BPJS": BpjsParser,
     "PERMATA": PermataParser,
     "PERMATA_NEW": PermataNewParser,
     "MEGA": MegaParser,

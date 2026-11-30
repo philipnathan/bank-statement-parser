@@ -86,7 +86,7 @@ def test_normalize_bank_code(value: str, expected: str) -> None:
 
 
 def test_registry_contains_registered_text_parsers() -> None:
-    codes = {"BCA", "BNI", "PERMATA", "PERMATA_NEW", "MEGA"}
+    codes = {"BCA", "BNI", "BPJS", "PERMATA", "PERMATA_NEW", "MEGA"}
     assert codes <= set(PARSERS)
     assert all(PARSERS[code].engine == "text" for code in codes)
 
