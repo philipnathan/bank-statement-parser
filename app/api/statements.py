@@ -1,15 +1,16 @@
-"""Statement parsing endpoint and JSON serialization.
+"""Statement parsing and conversion endpoints.
 
-The route reads the form, validates the request shape, calls the conversion
-service, and shapes the response. PDF work, temporary files, and parser selection
-stay in the service.
+The routes read the form, validate the request shape, call the conversion
+service, and shape the response. PDF work, temporary files, parser selection,
+and workbook writing stay in the service and exporter.
 """
 
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
 from typing import BinaryIO, cast
 
-from flask import Blueprint, Response, current_app, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, request, send_file
 
 from app.api.errors import APIError
 from app.config import Settings
@@ -23,6 +24,28 @@ statements_bp = Blueprint("statements", __name__, url_prefix="/api/v1")
 @statements_bp.post("/statements/parse")
 def parse_statement() -> Response:
     """Parse one uploaded statement into the documented JSON shape."""
+    stream, bank = _read_upload()
+    settings: Settings = current_app.extensions["settings"]
+    result = ConversionService.from_settings(settings).parse(stream, bank=bank)
+    return jsonify(_serialize_result(result))
+
+
+@statements_bp.post("/statements/convert")
+def convert_statement() -> Response:
+    """Convert one uploaded statement into an Excel workbook download."""
+    stream, bank = _read_upload()
+    settings: Settings = current_app.extensions["settings"]
+    download = ConversionService.from_settings(settings).convert(stream, bank=bank)
+    return send_file(
+        BytesIO(download.content),
+        mimetype=download.media_type,
+        as_attachment=True,
+        download_name=download.filename,
+    )
+
+
+def _read_upload() -> tuple[BinaryIO, str]:
+    """Validate the multipart request and return the stream and bank value."""
     if request.mimetype != "multipart/form-data":
         raise APIError(
             "unsupported_media_type",
@@ -57,10 +80,7 @@ def parse_statement() -> Response:
             415,
         )
 
-    settings: Settings = current_app.extensions["settings"]
-    service = ConversionService.from_settings(settings)
-    result = service.parse(cast(BinaryIO, upload.stream), bank=bank)
-    return jsonify(_serialize_result(result))
+    return cast(BinaryIO, upload.stream), bank
 
 
 def _serialize_result(result: ParseResult) -> dict[str, object]:

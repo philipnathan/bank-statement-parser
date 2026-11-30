@@ -4,12 +4,18 @@ The route hands over an open stream and a bank value; this service writes the
 upload to a per-request temporary file, validates the PDF, resolves the parser,
 runs it, and removes the file in a ``with`` block. It never imports Flask and
 never logs statement content.
+
+``parse`` returns the typed result. ``convert`` runs the same parse path once and
+turns the result into an in-memory workbook with a generated download name.
 """
 
+import re
 import shutil
 import tempfile
 import time
-from dataclasses import replace
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO, cast
 
@@ -19,6 +25,7 @@ from pypdf.errors import PdfReadError
 from app.config import Settings
 from app.domain.errors import InvalidPDF, NoTransactions, TooManyPages
 from app.domain.models import ParseResult
+from app.exporters.excel import XLSX_MEDIA_TYPE, export_workbook
 from app.parsers.base import Parser
 from app.parsers.jtrust import JTrustParser
 from app.parsers.ocr import OcrConfig, load_ocr_config
@@ -26,6 +33,21 @@ from app.parsers.registry import resolve_bank
 
 _MAGIC = b"%PDF-"
 _CHUNK_SIZE = 1024 * 1024
+_FILENAME_UNSAFE = re.compile(r"[^A-Z0-9_]+")
+
+
+def _utc_now() -> datetime:
+    """Return the current UTC time; tests replace this with a fixed clock."""
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class WorkbookDownload:
+    """A generated workbook and the headers the route needs to deliver it."""
+
+    content: bytes
+    filename: str
+    media_type: str
 
 
 class ConversionService:
@@ -37,10 +59,14 @@ class ConversionService:
         max_pages: int,
         max_ocr_pages: int,
         ocr_config: OcrConfig | None = None,
+        sheet_name: str = "Transactions",
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._max_pages = max_pages
         self._max_ocr_pages = max_ocr_pages
         self._ocr_config = ocr_config
+        self._sheet_name = sheet_name
+        self._clock = clock if clock is not None else _utc_now
 
     @classmethod
     def from_settings(cls, settings: Settings) -> ConversionService:
@@ -53,6 +79,7 @@ class ConversionService:
                 lang=settings.ocr_lang,
                 max_pages=settings.max_ocr_pages,
             ),
+            sheet_name=settings.excel_sheet_name,
         )
 
     def parse(self, stream: BinaryIO, *, bank: str) -> ParseResult:
@@ -64,6 +91,21 @@ class ConversionService:
             TooManyPages: the page count exceeds the configured limit.
             NoTransactions: the parser returned no rows.
         """
+        return self._parse(stream, bank=bank)
+
+    def convert(self, stream: BinaryIO, *, bank: str) -> WorkbookDownload:
+        """Parse one upload and return its workbook, filename, and media type.
+
+        Raises the same domain errors as :meth:`parse`.
+        """
+        result = self._parse(stream, bank=bank)
+        return WorkbookDownload(
+            content=export_workbook(result, sheet_name=self._sheet_name),
+            filename=_workbook_filename(result.bank, self._clock()),
+            media_type=XLSX_MEDIA_TYPE,
+        )
+
+    def _parse(self, stream: BinaryIO, *, bank: str) -> ParseResult:
         parser_class = resolve_bank(bank)
 
         with tempfile.TemporaryDirectory(prefix="bsp-") as directory:
@@ -114,3 +156,10 @@ class ConversionService:
             return len(reader.pages)
         except (PdfReadError, OSError) as exc:
             raise InvalidPDF() from exc
+
+
+def _workbook_filename(bank: str, now: datetime) -> str:
+    """Build a safe download name from the parser code and a UTC timestamp."""
+    code = _FILENAME_UNSAFE.sub("_", bank.upper()).strip("_") or "BANK"
+    timestamp = now.astimezone(UTC).strftime("%Y%m%d-%H%M%S")
+    return f"statement-{code}-{timestamp}.xlsx"
