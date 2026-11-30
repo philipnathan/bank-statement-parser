@@ -29,11 +29,13 @@ from app.parsers.base import Parser
 from app.parsers.bca import BCAParser
 from app.parsers.bni import BNIParser
 from app.parsers.permata import PermataParser
+from app.parsers.permata_new import PermataNewParser
 
 PARSERS: dict[str, type[Parser]] = {
     "BCA": BCAParser,
     "BNI": BNIParser,
     "PERMATA": PermataParser,
+    "PERMATA_NEW": PermataNewParser,
 }
 
 ALIASES: dict[str, str] = {
