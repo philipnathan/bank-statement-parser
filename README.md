@@ -28,11 +28,11 @@ text-based bank parsers:
 | `MEGA` | Bank Mega |
 | `JTRUST` | J Trust Bank, scanned (OCR; requires Tesseract) |
 
-The parsers return typed domain objects and are registered, but the HTTP parsing
-endpoints and Excel export arrive in later milestones. JTRUST renders pages with
-`pypdfium2` and reads them with Tesseract; when Tesseract is missing, OCR is
-reported as unavailable and the eleven text formats still work. Verification
-against real statements is manual until golden fixtures land.
+The parsers are exposed through `GET /api/v1/banks` and
+`POST /api/v1/statements/parse`; Excel export and delivery arrive in M6. JTRUST
+renders pages with `pypdfium2` and reads them with Tesseract; when Tesseract is
+missing, OCR is reported as unavailable and the eleven text formats still work.
+Verification against real statements is manual until golden fixtures land.
 
 ## Requirements
 
@@ -86,10 +86,29 @@ are unaffected.
 | Method | Path      | Purpose                                   |
 | ------ | --------- | ----------------------------------------- |
 | `GET`  | `/healthz` | Liveness check; returns `{"status":"ok"}` |
+| `GET`  | `/api/v1/banks` | List registered formats and availability |
+| `POST` | `/api/v1/statements/parse` | Parse one multipart PDF |
 
 Every response carries an `X-Request-ID` header. A caller may send its own ID; it
 is echoed when it is at most 64 characters of `A-Z`, `a-z`, `0-9`, `.`, `_`, or
 `-`, and replaced with a generated UUID otherwise.
+
+Parse a statement with `bank` set to a stable code or alias:
+
+```bash
+curl -F "bank=BCA" -F "file=@statement.pdf" \
+  http://127.0.0.1:5000/api/v1/statements/parse
+```
+
+The response contains `request_id`, `bank`, `metadata`, opening/closing balances,
+transactions, and non-sensitive warnings. Money is a two-decimal string; dates
+are ISO. Errors use one envelope:
+
+```json
+{"error": {"code": "invalid_pdf", "message": "...", "details": {}}}
+```
+
+The full contract is in `docs/openapi.yaml`.
 
 ## Architecture
 
@@ -139,7 +158,8 @@ app/domain       typed models and domain errors (standard library only)
    and golden tests follow.
 3. OCR support for JTRUST via `pypdfium2` and Tesseract. Implemented; accuracy
    still needs verification with a real scanned sample.
-4. HTTP endpoints for listing banks, parsing, and converting to Excel.
+4. HTTP endpoints for listing banks and parsing statements. Implemented; Excel
+   conversion and delivery follow.
 5. Docker image, measurements, and a complete README.
 
 ## Privacy
