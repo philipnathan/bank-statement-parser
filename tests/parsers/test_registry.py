@@ -86,8 +86,9 @@ def test_normalize_bank_code(value: str, expected: str) -> None:
 
 
 def test_registry_contains_registered_text_parsers() -> None:
-    assert {"BCA", "BNI"} <= set(PARSERS)
-    assert all(PARSERS[code].engine == "text" for code in ("BCA", "BNI"))
+    codes = {"BCA", "BNI", "PERMATA"}
+    assert codes <= set(PARSERS)
+    assert all(PARSERS[code].engine == "text" for code in codes)
 
 
 def test_resolve_bank_accepts_stable_codes(registered: None) -> None:

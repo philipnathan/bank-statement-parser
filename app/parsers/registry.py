@@ -28,10 +28,12 @@ from app.domain.errors import UnsupportedBank
 from app.parsers.base import Parser
 from app.parsers.bca import BCAParser
 from app.parsers.bni import BNIParser
+from app.parsers.permata import PermataParser
 
 PARSERS: dict[str, type[Parser]] = {
     "BCA": BCAParser,
     "BNI": BNIParser,
+    "PERMATA": PermataParser,
 }
 
 ALIASES: dict[str, str] = {
