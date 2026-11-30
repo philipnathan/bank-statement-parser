@@ -1,0 +1,57 @@
+[project]
+name = "bank-statement-parser"
+version = "0.1.0"
+description = "Flask API that turns Indonesian bank statement PDFs into structured JSON and Excel workbooks."
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "Flask>=3.0",
+    "gunicorn>=23.0",
+    "pydantic>=2.0",
+    "pydantic-settings>=2.0",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.13",
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "ruff>=0.8",
+]
+
+# The repository ships an application, not an importable library. uv installs the
+# dependencies into .venv without building or installing this project itself.
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["app", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+exclude = ["tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+pythonpath = ["."]
+markers = [
+    "ocr: tests that require a working Tesseract installation",
+]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true

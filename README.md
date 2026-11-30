@@ -1,1 +1,113 @@
 # bank-statement-parser
+
+A Flask API that turns Indonesian bank statement PDFs (*rekening koran*) into
+structured transaction data: JSON for programs, an Excel workbook for people.
+
+The parsing knowledge comes from a desktop tool that already understands the
+bank-specific page layouts. This project keeps that knowledge, removes the
+desktop UI, and exposes it over HTTP so it can be tested, automated, and called
+by other programs.
+
+## Status
+
+Early development. The repository currently provides the project skeleton: it
+installs, lints, typechecks, tests, and serves a health check. Parsing endpoints,
+bank formats, and Excel export arrive in later milestones.
+
+## Requirements
+
+- Python 3.14 or newer
+- [uv](https://docs.astral.sh/uv/) for dependency and virtualenv management
+
+## Quickstart
+
+```bash
+make venv       # create the project-local .venv with Python 3.14
+make install    # install runtime and development dependencies
+make run        # start the Flask development server on 127.0.0.1:5000
+```
+
+In another terminal:
+
+```bash
+curl http://127.0.0.1:5000/healthz
+# {"status":"ok"}
+```
+
+`uv run ...` uses `.venv` automatically, so activation is optional. To work with
+the interpreter directly:
+
+```bash
+source .venv/bin/activate
+python -c "import flask; print(flask.__version__)"
+```
+
+Configuration is read from environment variables prefixed `BSP_`. Copy
+`.env.example` to `.env` for local development; `.env` is git-ignored.
+
+## Endpoints
+
+| Method | Path      | Purpose                                   |
+| ------ | --------- | ----------------------------------------- |
+| `GET`  | `/healthz` | Liveness check; returns `{"status":"ok"}` |
+
+Every response carries an `X-Request-ID` header. A caller may send its own ID; it
+is echoed when it is at most 64 characters of `A-Z`, `a-z`, `0-9`, `.`, `_`, or
+`-`, and replaced with a generated UUID otherwise.
+
+## Architecture
+
+```text
+HTTP request
+    |
+    v
+app/api          routes, request validation, error envelopes
+    |
+    v
+app/services     orchestration: resolve bank, parse, export, clean up
+    |
+    v
+app/parsers      one module per bank format (PDF extraction)
+app/exporters    Excel generation
+    |
+    v
+app/domain       typed models and domain errors (standard library only)
+```
+
+- Uploaded statements are processed from a temporary file and deleted after the
+  request. Nothing is persisted.
+- Parsers return typed domain objects; no tabular or PDF library objects cross a
+  layer boundary.
+- Money is handled as `Decimal` internally and serialized as a decimal string.
+  Dates are ISO `YYYY-MM-DD`.
+- Errors share one envelope:
+  `{"error": {"code": "...", "message": "...", "details": {}}}`.
+
+## Development commands
+
+| Command          | What it does                                             |
+| ---------------- | -------------------------------------------------------- |
+| `make test`      | Run the test suite                                       |
+| `make cov`       | Run tests with terminal coverage                         |
+| `make lint`      | Lint and check formatting with ruff                       |
+| `make format`    | Apply formatting and safe lint fixes                      |
+| `make typecheck` | Type-check `app/` with mypy in strict mode                |
+| `make check`     | Lint, typecheck, and test                                 |
+| `make clean`     | Remove caches, coverage data, and build output            |
+
+## Roadmap
+
+1. Domain models, parser protocol, registry, and shared money/date helpers.
+2. Text-based bank parsers with anonymized fixtures and golden tests.
+3. OCR support for scanned statements.
+4. HTTP endpoints for listing banks, parsing, and converting to Excel.
+5. Docker image, measurements, and a complete README.
+
+## Privacy
+
+Bank statements contain personal financial data. This service does not keep them:
+uploads live in a per-request temporary directory and are removed in a `finally`
+block on every path, including errors. Logs record the request ID, bank code,
+file size, page count, duration, and outcome, but never file contents, account
+numbers, names, or transaction descriptions. Use synthetic or anonymized
+statements for development and tests; never commit a real statement.
