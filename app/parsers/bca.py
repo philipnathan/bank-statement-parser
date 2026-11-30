@@ -18,9 +18,9 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal
 
 from app.domain.models import ParseResult, Transaction
-from app.parsers.dates import parse_date
 from app.parsers.document import open_statement, page_count
 from app.parsers.money import parse_money
+from app.parsers.period import parse_day_month, period_bounds
 
 # X positions (in points) that separate the BCA table columns. They come from the
 # legacy parser: date | description | branch | mutation | balance.
@@ -29,19 +29,6 @@ COLUMN_EDGES: tuple[float, ...] = (25.0, 88.0, 300.0, 335.0, 455.0, 570.0)
 # A BCA transaction date is always day/month; the year lives in the statement
 # period, not in the row.
 _DATE_PATTERN = re.compile(r"^\d{2}/\d{2}$")
-
-# Candidates for a full date in the period header. They are handed to
-# ``parse_date``, which owns the accepted formats.
-_DATE_CANDIDATE = re.compile(
-    r"\b(?:"
-    r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}"
-    r"|\d{1,2}\s+[A-Za-z]{3,}\.?\s+\d{4}"
-    r"|\d{4}-\d{1,2}-\d{1,2}"
-    r")\b"
-)
-
-_PERIOD_WORD = re.compile(r"(?i)\bperiode?\b")
-_YEAR_PATTERN = re.compile(r"\b((?:19|20)\d{2})\b")
 
 # Every row is read through these five columns; short tables are padded so a
 # malformed row cannot raise an IndexError.
@@ -65,7 +52,7 @@ class BCAParser:
         with open_statement(pdf_path) as pdf:
             pages = page_count(pdf)
             first_text = pdf.pages[0].extract_text() if pages else None
-            period = _period_bounds(first_text or "")
+            period = period_bounds(first_text or "")
             if period is None:
                 warnings.append(
                     "The statement period could not be read; transaction dates are "
@@ -176,7 +163,7 @@ def _new_transaction(
         )
         return None
 
-    posting_date = _posting_date(row[0], period)
+    posting_date = parse_day_month(row[0], period)
     if period is not None and posting_date is None:
         warnings.append(f"A row on page {page_number} has an invalid date.")
 
@@ -244,59 +231,3 @@ def _money(value: str) -> Decimal | None:
 
 def _clean_text(value: str) -> str:
     return " ".join(value.split())
-
-
-def _posting_date(value: str, period: tuple[date, date] | None) -> date | None:
-    if period is None or not _is_short_date(value):
-        return None
-    day_text, month_text = value.split("/")
-    year = _resolve_year(int(month_text), period)
-    return parse_date(f"{day_text}/{month_text}/{year:04d}")
-
-
-def _resolve_year(month: int, period: tuple[date, date]) -> int:
-    """Choose the year for a month-only date inside the statement period."""
-    start, end = period
-    if start.year == end.year:
-        return start.year
-    if month >= start.month:
-        return start.year
-    if month <= end.month:
-        return end.year
-    return start.year
-
-
-def _period_bounds(text: str) -> tuple[date, date] | None:
-    """Read the statement period from the first page, when it is present."""
-    if not text.strip():
-        return None
-
-    period_lines = [line for line in text.splitlines() if _PERIOD_WORD.search(line)]
-    if period_lines:
-        candidates = _dates_in("\n".join(period_lines))
-        if candidates:
-            start, end = candidates[0], candidates[-1]
-            if end < start:
-                start, end = end, start
-            return start, end
-
-    # Fall back to a single unambiguous year. More than one year without a
-    # readable period is ambiguous, so the caller warns instead of guessing.
-    year = _year_in("\n".join(period_lines) if period_lines else text)
-    if year is None:
-        return None
-    return date(year, 1, 1), date(year, 12, 31)
-
-
-def _dates_in(text: str) -> list[date]:
-    dates: list[date] = []
-    for match in _DATE_CANDIDATE.finditer(text):
-        parsed = parse_date(match.group(0))
-        if parsed is not None:
-            dates.append(parsed)
-    return dates
-
-
-def _year_in(text: str) -> int | None:
-    years = {int(match) for match in _YEAR_PATTERN.findall(text)}
-    return next(iter(years)) if len(years) == 1 else None
