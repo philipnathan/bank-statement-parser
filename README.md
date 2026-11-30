@@ -26,15 +26,19 @@ text-based bank parsers:
 | `MANDIRI` | Bank Mandiri |
 | `MANDIRI_V2` | Bank Mandiri, newer layout (`MANDIRI V2` alias) |
 | `MEGA` | Bank Mega |
+| `JTRUST` | J Trust Bank, scanned (OCR; requires Tesseract) |
 
 The parsers return typed domain objects and are registered, but the HTTP parsing
-endpoints, OCR for JTRUST, and Excel export arrive in later milestones.
-Verification against real statements is manual until golden fixtures land.
+endpoints and Excel export arrive in later milestones. JTRUST renders pages with
+`pypdfium2` and reads them with Tesseract; when Tesseract is missing, OCR is
+reported as unavailable and the eleven text formats still work. Verification
+against real statements is manual until golden fixtures land.
 
 ## Requirements
 
 - Python 3.14 or newer
 - [uv](https://docs.astral.sh/uv/) for dependency and virtualenv management
+- Tesseract 5.x for the JTRUST OCR parser only; the other formats work without it
 
 ## Quickstart
 
@@ -61,6 +65,21 @@ python -c "import flask; print(flask.__version__)"
 
 Configuration is read from environment variables prefixed `BSP_`. Copy
 `.env.example` to `.env` for local development; `.env` is git-ignored.
+
+## OCR
+
+JTRUST is a scanned layout. It is rendered with `pypdfium2` at 2x and read with
+Tesseract using `image_to_data`; no thresholding is applied, matching the legacy
+tool. The OCR parser is limited to `BSP_MAX_OCR_PAGES` pages.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BSP_TESSERACT_CMD` | empty | Optional path to the Tesseract binary; empty uses `PATH` |
+| `BSP_OCR_LANG` | `eng` | Tesseract language data |
+| `BSP_MAX_OCR_PAGES` | `20` | Maximum pages OCR will render |
+
+If Tesseract is missing, JTRUST reports OCR as unavailable and the other parsers
+are unaffected.
 
 ## Endpoints
 
@@ -118,7 +137,8 @@ app/domain       typed models and domain errors (standard library only)
 2. Text-based bank parsers. All eleven formats are ported (BCA, BNI, BPJS, CIMB,
    CIMB_V2, OCTOBIZ, PERMATA, PERMATA_NEW, MANDIRI, MANDIRI_V2, MEGA); fixtures
    and golden tests follow.
-3. OCR support for scanned statements.
+3. OCR support for JTRUST via `pypdfium2` and Tesseract. Implemented; accuracy
+   still needs verification with a real scanned sample.
 4. HTTP endpoints for listing banks, parsing, and converting to Excel.
 5. Docker image, measurements, and a complete README.
 
