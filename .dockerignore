@@ -1,0 +1,27 @@
+# Context excluded from the runtime image. The image never contains a test
+# fixture, a statement, local configuration, or repository history.
+.git
+.github
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+coverage.xml
+htmlcov
+build
+dist
+tests
+docs
+scripts
+*.pdf
+*.xlsx
+*.csv
+.env
+.env.*
+!.env.example
+samples
+uploads
+README.md
