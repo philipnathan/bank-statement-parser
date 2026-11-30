@@ -1,0 +1,96 @@
+"""Explicit bank-to-parser registry.
+
+Adding a bank means a parser module plus one ``PARSERS`` entry; nothing is
+imported dynamically from user input. The map is intentionally empty until the
+bank parsers land in later milestones, so tests insert fake parsers.
+
+``ALIASES`` keeps legacy names working. Resolution normalizes the input, applies
+the alias map, then looks up a stable code. Parser classes also declare their
+own aliases; those are reported by ``list_banks`` and are merged into resolution
+so the metadata and behavior stay together. Tests check for drift.
+
+Integrity expectations for every entry in ``PARSERS``:
+
+- the dictionary key equals the parser's ``code``;
+- a normalized alias resolves to exactly one code;
+- a parser actually exists for each registered stable code.
+
+An OCR parser is reported as unavailable until the OCR adapter is added in M4;
+text parsers are always available.
+"""
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+from app.domain.errors import UnsupportedBank
+from app.parsers.base import Parser
+
+PARSERS: dict[str, type[Parser]] = {}
+
+ALIASES: dict[str, str] = {
+    "NEW_PERMATA_1": "PERMATA_NEW",
+    "PERMATA NEW": "PERMATA_NEW",
+    "CIMB V2": "CIMB_V2",
+    "MANDIRI V2": "MANDIRI_V2",
+    "OCTO": "OCTOBIZ",
+}
+
+_SEPARATOR_PATTERN = re.compile(r"[\s-]+")
+
+
+@dataclass(frozen=True, slots=True)
+class BankInfo:
+    """Public metadata for one registered bank format."""
+
+    code: str
+    display_name: str
+    aliases: tuple[str, ...]
+    engine: Literal["text", "ocr"]
+    available: bool
+
+
+def normalize_bank_code(value: str) -> str:
+    """Trim, uppercase, and turn runs of whitespace or hyphens into one ``_``."""
+    return _SEPARATOR_PATTERN.sub("_", value.strip().upper())
+
+
+def _alias_targets() -> dict[str, str]:
+    """Map every normalized alias to its stable code.
+
+    Legacy entries come first; aliases declared by a registered parser win when
+    both describe the same normalized name.
+    """
+    targets = {normalize_bank_code(alias): code for alias, code in ALIASES.items()}
+    for code, parser in PARSERS.items():
+        for alias in parser.aliases:
+            targets[normalize_bank_code(alias)] = code
+    return targets
+
+
+def resolve_bank(value: str) -> type[Parser]:
+    """Resolve a bank code or alias to its parser class.
+
+    Raises:
+        UnsupportedBank: the value does not name a registered parser.
+    """
+    normalized = normalize_bank_code(value)
+    code = _alias_targets().get(normalized, normalized)
+    parser = PARSERS.get(code)
+    if parser is None:
+        raise UnsupportedBank()
+    return parser
+
+
+def list_banks() -> list[BankInfo]:
+    """Return registry metadata in registration order."""
+    return [
+        BankInfo(
+            code=code,
+            display_name=parser.display_name,
+            aliases=parser.aliases,
+            engine=parser.engine,
+            available=parser.engine == "text",
+        )
+        for code, parser in PARSERS.items()
+    ]
