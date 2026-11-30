@@ -1,9 +1,9 @@
 """Explicit bank-to-parser registry.
 
 Adding a bank means a parser module plus one ``PARSERS`` entry; nothing is
-imported dynamically from user input. The map starts with BCA; the remaining
-text parsers arrive in their own rounds, and tests insert fake parsers when they
-need an isolated registry.
+imported dynamically from user input. The map contains the eleven text parsers
+and the JTRUST OCR parser. Tests insert fake parsers when they need an isolated
+registry.
 
 ``ALIASES`` keeps legacy names working. Resolution normalizes the input, applies
 the alias map, then looks up a stable code. Parser classes also declare their
@@ -16,8 +16,8 @@ Integrity expectations for every entry in ``PARSERS``:
 - a normalized alias resolves to exactly one code;
 - a parser actually exists for each registered stable code.
 
-An OCR parser is reported as unavailable until the OCR adapter is added in M4;
-text parsers are always available.
+Text parsers are always available. The OCR parser is available only when the
+Tesseract binary can be executed; the check runs when ``list_banks`` is called.
 """
 
 import re
@@ -31,9 +31,11 @@ from app.parsers.bni import BNIParser
 from app.parsers.bpjs import BpjsParser
 from app.parsers.cimb import CimbParser
 from app.parsers.cimb_v2 import CimbV2Parser
+from app.parsers.jtrust import JTrustParser
 from app.parsers.mandiri import MandiriParser
 from app.parsers.mandiri_v2 import MandiriV2Parser
 from app.parsers.mega import MegaParser
+from app.parsers.ocr import load_ocr_config, tesseract_available
 from app.parsers.octobiz import OctobizParser
 from app.parsers.permata import PermataParser
 from app.parsers.permata_new import PermataNewParser
@@ -50,6 +52,7 @@ PARSERS: dict[str, type[Parser]] = {
     "MANDIRI": MandiriParser,
     "MANDIRI_V2": MandiriV2Parser,
     "MEGA": MegaParser,
+    "JTRUST": JTrustParser,
 }
 
 ALIASES: dict[str, str] = {
@@ -114,7 +117,13 @@ def list_banks() -> list[BankInfo]:
             display_name=parser.display_name,
             aliases=parser.aliases,
             engine=parser.engine,
-            available=parser.engine == "text",
+            available=_is_available(parser),
         )
         for code, parser in PARSERS.items()
     ]
+
+
+def _is_available(parser: type[Parser]) -> bool:
+    if parser.engine == "text":
+        return True
+    return tesseract_available(load_ocr_config().tesseract_cmd)

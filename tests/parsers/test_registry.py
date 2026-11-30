@@ -62,7 +62,9 @@ class FakePermataNewParser:
 
 @pytest.fixture
 def registered(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Isolate registry unit tests from the real bank entries.
+    # Isolate registry unit tests from the real bank entries and make OCR
+    # availability deterministic regardless of the machine's Tesseract install.
+    monkeypatch.setattr("app.parsers.registry.tesseract_available", lambda cmd=None: False)
     for code in list(PARSERS):
         monkeypatch.delitem(PARSERS, code)
     monkeypatch.setitem(PARSERS, "FAKE", FakeTextParser)
@@ -85,8 +87,8 @@ def test_normalize_bank_code(value: str, expected: str) -> None:
     assert normalize_bank_code(value) == expected
 
 
-def test_registry_contains_registered_text_parsers() -> None:
-    codes = {
+def test_registry_contains_registered_parsers() -> None:
+    text_codes = {
         "BCA",
         "BNI",
         "BPJS",
@@ -99,8 +101,17 @@ def test_registry_contains_registered_text_parsers() -> None:
         "MANDIRI_V2",
         "MEGA",
     }
-    assert codes <= set(PARSERS)
-    assert all(PARSERS[code].engine == "text" for code in codes)
+    assert text_codes <= set(PARSERS)
+    assert all(PARSERS[code].engine == "text" for code in text_codes)
+    assert PARSERS["JTRUST"].engine == "ocr"
+
+
+def test_list_banks_reports_jtrust_availability(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.parsers.registry.tesseract_available", lambda cmd=None: True)
+
+    jtrust = next(bank for bank in list_banks() if bank.code == "JTRUST")
+    assert jtrust.engine == "ocr"
+    assert jtrust.available is True
 
 
 def test_resolve_bank_accepts_stable_codes(registered: None) -> None:
