@@ -38,9 +38,13 @@ def create_app(settings: Settings | None = None) -> Flask:
 
     # Imported inside the factory so the module graph stays acyclic as blueprints
     # start importing services in later milestones.
+    from app.api.banks import banks_bp
     from app.api.health import health_bp
+    from app.api.statements import statements_bp
 
     app.register_blueprint(health_bp)
+    app.register_blueprint(banks_bp)
+    app.register_blueprint(statements_bp)
     register_error_handlers(app)
 
     return app
