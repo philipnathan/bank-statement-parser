@@ -148,6 +148,7 @@ def init_request_context(app: Flask) -> None:
         _request_logger.info(
             "request",
             extra={
+                "request_id": get_request_id(),
                 "method": request.method,
                 "path": request.path,
                 "status": response.status_code,
