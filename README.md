@@ -10,9 +10,22 @@ by other programs.
 
 ## Status
 
-Early development. The repository currently provides the project skeleton: it
-installs, lints, typechecks, tests, and serves a health check. Parsing endpoints,
-bank formats, and Excel export arrive in later milestones.
+Early development. The repository provides the project skeleton and the first
+six text-based bank parsers:
+
+| Code | Format |
+| --- | --- |
+| `BCA` | Bank Central Asia |
+| `BNI` | Bank Negara Indonesia |
+| `BPJS` | BPJS Kesehatan |
+| `PERMATA` | Bank Permata |
+| `PERMATA_NEW` | Bank Permata, newer layout (`NEW_PERMATA_1` alias) |
+| `MEGA` | Bank Mega |
+
+The parsers return typed domain objects and are registered, but the HTTP parsing
+endpoints, the remaining text formats, OCR, and Excel export arrive in later
+milestones. Verification against real statements is manual until golden fixtures
+land.
 
 ## Requirements
 
@@ -98,7 +111,9 @@ app/domain       typed models and domain errors (standard library only)
 ## Roadmap
 
 1. Domain models, parser protocol, registry, and shared money/date helpers.
-2. Text-based bank parsers with anonymized fixtures and golden tests.
+2. Text-based bank parsers. BCA, BNI, BPJS, PERMATA, PERMATA_NEW, and MEGA are
+   ported; CIMB, CIMB_V2, OCTOBIZ, MANDIRI, and MANDIRI_V2 follow, along with
+   fixtures and golden tests.
 3. OCR support for scanned statements.
 4. HTTP endpoints for listing banks, parsing, and converting to Excel.
 5. Docker image, measurements, and a complete README.
