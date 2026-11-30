@@ -2,8 +2,12 @@
 
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Excel rejects these characters in a worksheet name, and a name cannot begin or
+# end with an apostrophe.
+_SHEET_NAME_FORBIDDEN = set("[]:*?/\\")
 
 
 class Settings(BaseSettings):
@@ -33,7 +37,16 @@ class Settings(BaseSettings):
     ocr_lang: str = "eng"
     log_level: str = "INFO"
     cors_origins: str = ""
-    excel_sheet_name: str = "Transactions"
+    excel_sheet_name: str = Field(default="Transactions", min_length=1, max_length=31)
+
+    @field_validator("excel_sheet_name")
+    @classmethod
+    def _validate_excel_sheet_name(cls, value: str) -> str:
+        if any(character in _SHEET_NAME_FORBIDDEN for character in value):
+            raise ValueError("BSP_EXCEL_SHEET_NAME contains a character Excel forbids")
+        if value.startswith("'") or value.endswith("'"):
+            raise ValueError("BSP_EXCEL_SHEET_NAME cannot start or end with an apostrophe")
+        return value
 
     @model_validator(mode="after")
     def _reject_debug_in_production(self) -> Self:
