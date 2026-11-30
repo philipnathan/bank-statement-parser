@@ -6,6 +6,7 @@ from app.domain.errors import (
     NoTransactions,
     OcrUnavailable,
     ParseFailed,
+    TooManyPages,
     UnsupportedBank,
 )
 
@@ -13,6 +14,7 @@ ERROR_TYPES = [
     InvalidPDF,
     ParseFailed,
     NoTransactions,
+    TooManyPages,
     UnsupportedBank,
     OcrUnavailable,
 ]

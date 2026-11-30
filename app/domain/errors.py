@@ -35,6 +35,12 @@ class NoTransactions(DomainError):
     default_message = "No transactions were found in the statement."
 
 
+class TooManyPages(DomainError):
+    """The statement exceeds the configured page limit."""
+
+    default_message = "The statement has too many pages."
+
+
 class UnsupportedBank(DomainError):
     """The bank code or alias is not registered."""
 
