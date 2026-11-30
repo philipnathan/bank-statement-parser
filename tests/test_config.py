@@ -49,3 +49,28 @@ def test_debug_is_allowed_outside_production() -> None:
 def test_invalid_environment_is_rejected() -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, env="staging")
+
+
+def test_valid_excel_sheet_name_is_accepted() -> None:
+    settings = Settings(_env_file=None, excel_sheet_name="Rows")
+
+    assert settings.excel_sheet_name == "Rows"
+
+
+@pytest.mark.parametrize(
+    "sheet_name",
+    [
+        "",
+        "a" * 32,
+        "Bad:Name",
+        "Bad/Name",
+        "Bad\\Name",
+        "Bad[Name]",
+        "Bad*Name",
+        "Bad?Name",
+        "'Bad'",
+    ],
+)
+def test_invalid_excel_sheet_name_is_rejected(sheet_name: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, excel_sheet_name=sheet_name)
