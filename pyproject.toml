@@ -8,8 +8,11 @@ dependencies = [
     "Flask>=3.0",
     "gunicorn>=23.0",
     "pdfplumber>=0.11",
+    "Pillow>=10.0",
     "pydantic>=2.0",
     "pydantic-settings>=2.0",
+    "pypdfium2>=4.0",
+    "pytesseract>=0.3.13",
     "python-dotenv>=1.0",
 ]
 
@@ -41,6 +44,12 @@ known-first-party = ["app"]
 python_version = "3.14"
 strict = true
 exclude = ["tests"]
+
+[[tool.mypy.overrides]]
+# pypdfium2 and pytesseract ship no py.typed marker. The OCR adapter is the only
+# importer; it is covered by direct smoke checks instead of type information.
+module = ["pypdfium2", "pypdfium2.*", "pytesseract", "pytesseract.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
