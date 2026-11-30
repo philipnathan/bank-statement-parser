@@ -10,22 +10,26 @@ by other programs.
 
 ## Status
 
-Early development. The repository provides the project skeleton and the first
-six text-based bank parsers:
+Early development. The repository provides the project skeleton and all eleven
+text-based bank parsers:
 
 | Code | Format |
 | --- | --- |
 | `BCA` | Bank Central Asia |
 | `BNI` | Bank Negara Indonesia |
 | `BPJS` | BPJS Kesehatan |
+| `CIMB` | Bank CIMB Niaga |
+| `CIMB_V2` | Bank CIMB Niaga, newer layout (`CIMB V2` alias) |
+| `OCTOBIZ` | Octobiz (`OCTO` alias) |
 | `PERMATA` | Bank Permata |
 | `PERMATA_NEW` | Bank Permata, newer layout (`NEW_PERMATA_1` alias) |
+| `MANDIRI` | Bank Mandiri |
+| `MANDIRI_V2` | Bank Mandiri, newer layout (`MANDIRI V2` alias) |
 | `MEGA` | Bank Mega |
 
 The parsers return typed domain objects and are registered, but the HTTP parsing
-endpoints, the remaining text formats, OCR, and Excel export arrive in later
-milestones. Verification against real statements is manual until golden fixtures
-land.
+endpoints, OCR for JTRUST, and Excel export arrive in later milestones.
+Verification against real statements is manual until golden fixtures land.
 
 ## Requirements
 
@@ -111,9 +115,9 @@ app/domain       typed models and domain errors (standard library only)
 ## Roadmap
 
 1. Domain models, parser protocol, registry, and shared money/date helpers.
-2. Text-based bank parsers. BCA, BNI, BPJS, PERMATA, PERMATA_NEW, and MEGA are
-   ported; CIMB, CIMB_V2, OCTOBIZ, MANDIRI, and MANDIRI_V2 follow, along with
-   fixtures and golden tests.
+2. Text-based bank parsers. All eleven formats are ported (BCA, BNI, BPJS, CIMB,
+   CIMB_V2, OCTOBIZ, PERMATA, PERMATA_NEW, MANDIRI, MANDIRI_V2, MEGA); fixtures
+   and golden tests follow.
 3. OCR support for scanned statements.
 4. HTTP endpoints for listing banks, parsing, and converting to Excel.
 5. Docker image, measurements, and a complete README.
