@@ -13,6 +13,26 @@ from typing import Any
 from flask import Flask, Response, jsonify
 from werkzeug.exceptions import HTTPException
 
+from app.domain.errors import (
+    DomainError,
+    InvalidPDF,
+    NoTransactions,
+    OcrUnavailable,
+    ParseFailed,
+    TooManyPages,
+    UnsupportedBank,
+)
+from app.services.banks import supported_bank_codes
+
+_DOMAIN_ERROR_RESPONSES: dict[type[DomainError], tuple[int, str]] = {
+    UnsupportedBank: (400, "unsupported_bank"),
+    InvalidPDF: (422, "invalid_pdf"),
+    TooManyPages: (422, "too_many_pages"),
+    ParseFailed: (422, "parse_failed"),
+    NoTransactions: (422, "no_transactions"),
+    OcrUnavailable: (503, "ocr_unavailable"),
+}
+
 
 class APIError(Exception):
     """An expected failure that maps directly to the error envelope."""
@@ -54,6 +74,14 @@ def register_error_handlers(app: Flask) -> None:
     @app.errorhandler(APIError)
     def _handle_api_error(error: APIError) -> tuple[Response, int]:
         return error_response(error.code, error.message, error.status_code, error.details)
+
+    @app.errorhandler(DomainError)
+    def _handle_domain_error(error: DomainError) -> tuple[Response, int]:
+        status_code, code = _DOMAIN_ERROR_RESPONSES.get(type(error), (422, "parse_failed"))
+        details: Mapping[str, Any] = {}
+        if isinstance(error, UnsupportedBank):
+            details = {"supported": supported_bank_codes()}
+        return error_response(code, error.default_message, status_code, details)
 
     @app.errorhandler(404)
     def _handle_not_found(_error: HTTPException) -> tuple[Response, int]:
