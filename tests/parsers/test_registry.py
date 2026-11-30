@@ -62,6 +62,9 @@ class FakePermataNewParser:
 
 @pytest.fixture
 def registered(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Isolate registry unit tests from the real bank entries.
+    for code in list(PARSERS):
+        monkeypatch.delitem(PARSERS, code)
     monkeypatch.setitem(PARSERS, "FAKE", FakeTextParser)
     monkeypatch.setitem(PARSERS, "FAKE_OCR", FakeOcrParser)
 
@@ -82,9 +85,9 @@ def test_normalize_bank_code(value: str, expected: str) -> None:
     assert normalize_bank_code(value) == expected
 
 
-def test_registry_is_empty_by_default() -> None:
-    assert PARSERS == {}
-    assert list_banks() == []
+def test_registry_contains_registered_text_parsers() -> None:
+    assert "BCA" in PARSERS
+    assert PARSERS["BCA"].engine == "text"
 
 
 def test_resolve_bank_accepts_stable_codes(registered: None) -> None:
@@ -105,7 +108,7 @@ def test_resolve_bank_accepts_legacy_aliases(monkeypatch: pytest.MonkeyPatch) ->
     assert resolve_bank("permata new") is FakePermataNewParser
 
 
-@pytest.mark.parametrize("value", ["BCA", "", "   ", "does-not-exist"])
+@pytest.mark.parametrize("value", ["NO_SUCH_BANK", "", "   ", "does-not-exist"])
 def test_resolve_bank_rejects_unknown_codes(value: str) -> None:
     with pytest.raises(UnsupportedBank):
         resolve_bank(value)

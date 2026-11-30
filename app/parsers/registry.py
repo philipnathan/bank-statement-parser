@@ -1,8 +1,9 @@
 """Explicit bank-to-parser registry.
 
 Adding a bank means a parser module plus one ``PARSERS`` entry; nothing is
-imported dynamically from user input. The map is intentionally empty until the
-bank parsers land in later milestones, so tests insert fake parsers.
+imported dynamically from user input. The map starts with BCA; the remaining
+text parsers arrive in their own rounds, and tests insert fake parsers when they
+need an isolated registry.
 
 ``ALIASES`` keeps legacy names working. Resolution normalizes the input, applies
 the alias map, then looks up a stable code. Parser classes also declare their
@@ -25,8 +26,11 @@ from typing import Literal
 
 from app.domain.errors import UnsupportedBank
 from app.parsers.base import Parser
+from app.parsers.bca import BCAParser
 
-PARSERS: dict[str, type[Parser]] = {}
+PARSERS: dict[str, type[Parser]] = {
+    "BCA": BCAParser,
+}
 
 ALIASES: dict[str, str] = {
     "NEW_PERMATA_1": "PERMATA_NEW",
