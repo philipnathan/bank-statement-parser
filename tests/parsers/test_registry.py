@@ -53,7 +53,7 @@ class FakeOcrParser:
 class FakePermataV2Parser:
     code = "PERMATA_V2"
     display_name = "Fake Permata"
-    aliases = ("PERMATA_NEW", "NEW_PERMATA_1", "PERMATA NEW")
+    aliases = ("PERMATA V2",)
     engine = "text"
 
     def parse(self, pdf_path: Path) -> ParseResult:
@@ -125,13 +125,16 @@ def test_resolve_bank_accepts_parser_aliases(registered: None) -> None:
     assert resolve_bank("FAKE-BANK") is FakeTextParser
 
 
-def test_resolve_bank_accepts_compatibility_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resolve_bank_accepts_permata_v2_alias(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(PARSERS, "PERMATA_V2", FakePermataV2Parser)
 
     assert resolve_bank("PERMATA_V2") is FakePermataV2Parser
-    assert resolve_bank("PERMATA_NEW") is FakePermataV2Parser
-    assert resolve_bank("NEW_PERMATA_1") is FakePermataV2Parser
-    assert resolve_bank("permata new") is FakePermataV2Parser
+    assert resolve_bank("PERMATA V2") is FakePermataV2Parser
+    assert resolve_bank("permata v2") is FakePermataV2Parser
+
+    for legacy_name in ("PERMATA_NEW", "NEW_PERMATA_1", "PERMATA NEW"):
+        with pytest.raises(UnsupportedBank):
+            resolve_bank(legacy_name)
 
 
 @pytest.mark.parametrize("value", ["NO_SUCH_BANK", "", "   ", "does-not-exist"])

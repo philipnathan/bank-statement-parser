@@ -56,9 +56,6 @@ PARSERS: dict[str, type[Parser]] = {
 }
 
 ALIASES: dict[str, str] = {
-    "PERMATA_NEW": "PERMATA_V2",
-    "NEW_PERMATA_1": "PERMATA_V2",
-    "PERMATA NEW": "PERMATA_V2",
     "CIMB V2": "CIMB_V2",
     "MANDIRI V2": "MANDIRI_V2",
     "OCTO": "OCTOBIZ",
