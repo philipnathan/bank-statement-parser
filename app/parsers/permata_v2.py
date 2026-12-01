@@ -1,10 +1,11 @@
-"""PERMATA new-layout statement parser.
+"""PERMATA_V2 (newer Bank Permata layout) statement parser.
 
-Ported from the legacy ``NEW_PERMATA_1`` class. The table is found with explicit
-vertical lines because this layout does not draw reliable column borders. The
-legacy code inserts each new transaction at the front of the list, so the final
-order is reversed; that behavior is intentionally preserved. Opening and closing
-balance rows also remain transactions, with their amount mapped to ``balance``.
+Ported from the earlier ``NEW_PERMATA_1`` layout class. The table is found with
+explicit vertical lines because this layout does not draw reliable column
+borders. The earlier parser inserted each new transaction at the front of the
+list, so the final order is reversed; that behavior is intentionally preserved.
+Opening and closing balance rows also remain transactions, with their amount
+mapped to ``balance``.
 """
 
 import re
@@ -26,12 +27,12 @@ _DATE_PATTERN = re.compile(r"^\d{2}\s[A-Za-z]{3}\s\d{4}$")
 _REQUIRED_COLUMNS = 5
 
 
-class PermataNewParser:
+class PermataV2Parser:
     """Extract transactions from the newer PERMATA statement layout."""
 
-    code: ClassVar[str] = "PERMATA_NEW"
+    code: ClassVar[str] = "PERMATA_V2"
     display_name: ClassVar[str] = "Bank Permata (new layout)"
-    aliases: ClassVar[tuple[str, ...]] = ("NEW_PERMATA_1", "PERMATA NEW")
+    aliases: ClassVar[tuple[str, ...]] = ("PERMATA_NEW", "NEW_PERMATA_1", "PERMATA NEW")
     engine: ClassVar[Literal["text", "ocr"]] = "text"
 
     def parse(self, pdf_path: Path) -> ParseResult:

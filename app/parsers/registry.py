@@ -38,7 +38,7 @@ from app.parsers.mega import MegaParser
 from app.parsers.ocr import load_ocr_config, tesseract_available
 from app.parsers.octobiz import OctobizParser
 from app.parsers.permata import PermataParser
-from app.parsers.permata_new import PermataNewParser
+from app.parsers.permata_v2 import PermataV2Parser
 
 PARSERS: dict[str, type[Parser]] = {
     "BCA": BCAParser,
@@ -48,7 +48,7 @@ PARSERS: dict[str, type[Parser]] = {
     "CIMB_V2": CimbV2Parser,
     "OCTOBIZ": OctobizParser,
     "PERMATA": PermataParser,
-    "PERMATA_NEW": PermataNewParser,
+    "PERMATA_V2": PermataV2Parser,
     "MANDIRI": MandiriParser,
     "MANDIRI_V2": MandiriV2Parser,
     "MEGA": MegaParser,
@@ -56,8 +56,9 @@ PARSERS: dict[str, type[Parser]] = {
 }
 
 ALIASES: dict[str, str] = {
-    "NEW_PERMATA_1": "PERMATA_NEW",
-    "PERMATA NEW": "PERMATA_NEW",
+    "PERMATA_NEW": "PERMATA_V2",
+    "NEW_PERMATA_1": "PERMATA_V2",
+    "PERMATA NEW": "PERMATA_V2",
     "CIMB V2": "CIMB_V2",
     "MANDIRI V2": "MANDIRI_V2",
     "OCTO": "OCTOBIZ",

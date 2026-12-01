@@ -19,7 +19,7 @@ STABLE_BANK_CODES = {
     "BNI",
     "BPJS",
     "PERMATA",
-    "PERMATA_NEW",
+    "PERMATA_V2",
     "MEGA",
     "CIMB",
     "CIMB_V2",
@@ -50,10 +50,10 @@ class FakeOcrParser:
         return ParseResult(bank=self.code, transactions=())
 
 
-class FakePermataNewParser:
-    code = "PERMATA_NEW"
+class FakePermataV2Parser:
+    code = "PERMATA_V2"
     display_name = "Fake Permata"
-    aliases = ()
+    aliases = ("PERMATA_NEW", "NEW_PERMATA_1", "PERMATA NEW")
     engine = "text"
 
     def parse(self, pdf_path: Path) -> ParseResult:
@@ -96,7 +96,7 @@ def test_registry_contains_registered_parsers() -> None:
         "CIMB_V2",
         "OCTOBIZ",
         "PERMATA",
-        "PERMATA_NEW",
+        "PERMATA_V2",
         "MANDIRI",
         "MANDIRI_V2",
         "MEGA",
@@ -125,11 +125,13 @@ def test_resolve_bank_accepts_parser_aliases(registered: None) -> None:
     assert resolve_bank("FAKE-BANK") is FakeTextParser
 
 
-def test_resolve_bank_accepts_legacy_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(PARSERS, "PERMATA_NEW", FakePermataNewParser)
+def test_resolve_bank_accepts_compatibility_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(PARSERS, "PERMATA_V2", FakePermataV2Parser)
 
-    assert resolve_bank("NEW_PERMATA_1") is FakePermataNewParser
-    assert resolve_bank("permata new") is FakePermataNewParser
+    assert resolve_bank("PERMATA_V2") is FakePermataV2Parser
+    assert resolve_bank("PERMATA_NEW") is FakePermataV2Parser
+    assert resolve_bank("NEW_PERMATA_1") is FakePermataV2Parser
+    assert resolve_bank("permata new") is FakePermataV2Parser
 
 
 @pytest.mark.parametrize("value", ["NO_SUCH_BANK", "", "   ", "does-not-exist"])
@@ -170,7 +172,7 @@ def test_normalized_aliases_resolve_to_one_code(registered: None) -> None:
             seen[normalized] = code
 
 
-def test_legacy_alias_targets_are_known_bank_codes() -> None:
+def test_compatibility_alias_targets_are_known_bank_codes() -> None:
     assert set(ALIASES.values()) <= STABLE_BANK_CODES
 
 

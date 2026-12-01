@@ -3,41 +3,265 @@
 A Flask API that turns Indonesian bank statement PDFs (*rekening koran*) into
 structured transaction data: JSON for programs, an Excel workbook for people.
 
-The parsing knowledge comes from a desktop tool that already understands the
-bank-specific page layouts. This project keeps that knowledge, removes the
-desktop UI, and exposes it over HTTP so it can be tested, automated, and called
-by other programs.
+The layout rules were worked out from the statement samples the accountant
+provided; the author's earlier desktop prototype was the first version of those
+rules. This repository is the HTTP rewrite: no desktop UI, no installer, and no
+third-party bank parser.
+
+## Contents
+
+- [Problem](#problem)
+- [Supported bank codes](#supported-bank-codes)
+  - [Which code should I use?](#which-code-should-i-use)
+  - [Source columns per layout](#source-columns-per-layout)
+  - [Telling the variants apart](#telling-the-variants-apart)
+- [How parsing works](#how-parsing-works)
+  - [Text layer vs OCR](#text-layer-vs-ocr)
+  - [Table detection vs coordinates](#table-detection-vs-coordinates)
+  - [Parser method by bank](#parser-method-by-bank)
+  - [Why the layout is sample-specific](#why-the-layout-is-sample-specific)
+- [Architecture](#architecture)
+- [Requirements](#requirements)
+- [Quickstart](#quickstart)
+  - [Docker](#docker)
+- [Configuration](#configuration)
+- [Endpoints](#endpoints)
+  - [List banks](#list-banks)
+  - [Parse to JSON](#parse-to-json)
+  - [Convert to Excel](#convert-to-excel)
+  - [Using Postman](#using-postman)
+  - [Common error responses](#common-error-responses)
+- [Excel workbook](#excel-workbook)
+- [Adding a parser](#adding-a-parser)
+- [Testing and verification](#testing-and-verification)
+- [Measurements](#measurements)
+- [Deployment notes](#deployment-notes)
+- [Privacy](#privacy)
+- [Limitations](#limitations)
 
 ## Problem
 
-Converting a statement is manual today: open the desktop app, pick a PDF, click a
-bank button, and download a spreadsheet. That works for one person on one
-machine, but it cannot be called by another program, tested in CI, or used from a
-web frontend.
+An accountant was spending hours opening each statement, finding every
+transaction, and retyping it into a spreadsheet. The work is repetitive, easy to
+get wrong, and grows with every account and month. The statements come directly
+from the bank's official download; some have a text layer, and some are scans.
 
-This service accepts a PDF plus a bank code and returns normalized transactions.
-It is synchronous, keeps no files, and never logs statement content.
+This project was built at that accountant's request. It automates the row-copying
+step: the accountant uploads one statement PDF, chooses the bank code, and gets
+the transactions as JSON or an Excel workbook to review. It is a small, focused
+tool for one workflow, not a general accounting platform. It is synchronous,
+keeps no files, and never logs statement content.
 
-## Supported formats
+## Supported bank codes
 
-| Code | Format |
-| --- | --- |
-| `BCA` | Bank Central Asia |
-| `BNI` | Bank Negara Indonesia |
-| `BPJS` | BPJS Kesehatan |
-| `CIMB` | Bank CIMB Niaga |
-| `CIMB_V2` | Bank CIMB Niaga, newer layout (`CIMB V2` alias) |
-| `OCTOBIZ` | Octobiz (`OCTO` alias) |
-| `PERMATA` | Bank Permata |
-| `PERMATA_NEW` | Bank Permata, newer layout (`NEW_PERMATA_1` alias) |
-| `MANDIRI` | Bank Mandiri |
-| `MANDIRI_V2` | Bank Mandiri, newer layout (`MANDIRI V2` alias) |
-| `MEGA` | Bank Mega |
-| `JTRUST` | J Trust Bank, scanned (OCR; requires Tesseract) |
+Send the `bank` field using one of these stable codes. The code selects the
+parser; it does not read the bank name from the PDF.
 
-All twelve formats are implemented. Golden fixtures and automated accuracy checks
-against real layouts are still deferred; the owner verifies parsers manually with
-sample statements.
+| Code | Bank / layout | Aliases | Engine |
+| --- | --- | --- | --- |
+| `BCA` | Bank Central Asia | — | text |
+| `BNI` | Bank Negara Indonesia | — | text |
+| `BPJS` | BPJS Kesehatan | — | text |
+| `CIMB` | Bank CIMB Niaga, older layout | — | text |
+| `CIMB_V2` | Bank CIMB Niaga, newer layout | `CIMB V2` | text |
+| `OCTOBIZ` | Octobiz | `OCTO` | text |
+| `PERMATA` | Bank Permata, older layout | — | text |
+| `PERMATA_V2` | Bank Permata, newer layout | `PERMATA_NEW`, `NEW_PERMATA_1`, `PERMATA NEW` | text |
+| `MANDIRI` | Bank Mandiri, older layout | — | text |
+| `MANDIRI_V2` | Bank Mandiri, newer layout | `MANDIRI V2` | text |
+| `MEGA` | Bank Mega | — | text |
+| `JTRUST` | J Trust Bank, scanned statement | — | OCR |
+
+All twelve formats are implemented. `PERMATA_V2` is the canonical code for the
+newer Permata layout; `PERMATA_NEW`, `NEW_PERMATA_1`, and `PERMATA NEW` remain
+accepted as compatibility aliases.
+
+Automated golden tests are not included because they would need statement data,
+and real statements are private and cannot be uploaded to GitHub. An anonymized
+or synthetic fixture can be added later; until then parser accuracy is checked
+manually with private samples.
+
+### Which code should I use?
+
+1. Call `GET /api/v1/banks` to see the exact codes and aliases the running server
+   accepts. This is the source of truth if a future parser is added.
+2. The value is case-insensitive. Spaces and hyphens are normalized, so
+   `CIMB V2`, `cimb-v2`, and `CIMB_V2` all select the same parser.
+3. Start with the older code (`CIMB`, `MANDIRI`, `PERMATA`). If it returns
+   `parse_failed` or `no_transactions`, try the newer variant
+   (`CIMB_V2`, `MANDIRI_V2`, `PERMATA_V2`). The API does **not** auto-detect the
+   layout. The source-column table below shows how to tell the layouts apart.
+4. Use `JTRUST` only for a scanned statement. It needs Tesseract; the eleven text
+   formats do not.
+5. The bank code must match the statement's layout, not just the bank's name. A
+   wrong code usually returns `422 parse_failed` or `422 no_transactions`; an
+   unknown code returns `400 unsupported_bank`.
+
+Examples of valid values:
+
+```text
+BCA
+BNI
+CIMB_V2
+cimb v2
+PERMATA_V2
+PERMATA_NEW
+NEW_PERMATA_1
+MANDIRI V2
+OCTO
+JTRUST
+```
+
+### Source columns per layout
+
+This table comes from the parser code. Open the statement and compare its
+transaction-table header and column order with the rows below; that is usually
+enough to pick the code. The API always returns the same nine unified fields; the
+table only explains which source columns a parser reads. Not every source column
+becomes a unified field; the right column says which ones are used.
+
+| Code | Source columns, left to right | Mapping and recognition |
+| --- | --- | --- |
+| `BCA` | `date`, `description`, `branch`, `mutation`, `balance` | `mutation` ending in `DB` is a debit; otherwise it is a credit. Dates are `dd/mm`; the year comes from the statement period. A `SALDO AKHIR` row becomes a balance-only row. |
+| `BNI` | `Posting Date`, `Effective Date`, `Branch`, `Journal`, `Transaction Description`, `Amount`, `DB/CR`, `Balance` | `Journal` becomes `reference`; `DB/CR` decides debit or credit. Continuation rows are stitched into the previous transaction; rows with `Ledger Balance` are ignored. |
+| `BPJS` | Header-driven. Recognized names: `Tanggal`/`Tgl`/`Date`, `Keterangan`/`Uraian`/`Description`/`Nama Peserta`, `Debit`/`Debet`/`Potongan`/`Pengeluaran`, `Credit`/`Kredit`/`Pemasukan`/`Pembayaran`, `Saldo`/`Balance`, `Cabang`/`Branch`, `Referensi`/`Reference` | Columns are located by header name, not fixed positions. A date column and at least one debit/credit column are required. |
+| `CIMB` | `no`, `post_date`, `eff_date`, `cheque_no`, `description`, `debit`, `credit`, `balance`, `transaction`, `ref_no` | `ref_no` (or `cheque_no`) becomes `reference`. `no` and `transaction` are not mapped. Output order is reversed. |
+| `CIMB_V2` | `Tgl. Txn` (`post_date`), `Tgl. Valuta` (`eff_date`), `Uraian Transaksi`, `No. Cek/BG`, `Debet`, `Kredit`, `Saldo` | Starts at the `SALDO AWAL` row and stops at `TOTAL`/`SALDO AKHIR`; the opening balance becomes a row. Dates are `dd/mm`; the year comes from the period. |
+| `OCTOBIZ` | `Post Date`, `Payment Date`, `Payment Type`, `Other Reference`, `Bank Reference`, `Debit Amount`, `Credit Amount`, `Balance`, `Description`, `Cheque No`, `Transaction` | `reference` prefers Other Reference, then Bank Reference, then Cheque No. `Payment Type` and `Transaction` are not mapped. |
+| `PERMATA` | Header-driven; typical columns: `No.`, `Post Date`, `Value Date`, `Description`, `Debit`, `Credit`, `Balance`, `Branch`, `Reference` | Keeps rows whose `No.` is sequential and merges the last two cells. Needs a posting-date header and at least one debit/credit column. An exact `Credit` header wins over `Credit Balance`. |
+| `PERMATA_V2` | `transaction date`, `value date`, `reference no.`, `description`, `amount` (or a `Page ...` marker in the last column) | A leading `-` on `amount` means debit; otherwise credit. `Opening Balance` and `Closing Balance` rows become `SALDO AWAL`/closing rows. Output is reversed. |
+| `MANDIRI` | `Posting Date`, `Effective Date`, `Bank Reference`, `Customer Reference`, `Remark Transaction Description`, `By Order of Account / ID`, `Amount` | A trailing `-` on `Amount` means debit; otherwise credit. Balance is computed from `Opening Ledger Balance`; a `SALDO AWAL` row is added. |
+| `MANDIRI_V2` | `Posting Date`, `Remark`, `Reference No.`, `Debit`, `Credit`, `Balance` | `0.00` means the debit or credit cell is absent. A `SALDO AWAL` row is added. Dates use `dd MMM yyyy,`. |
+| `MEGA` | `transaction date`, `posting date`, `branch`, `reference_no`, `description`, `debit`, `credit`, `balance` | `transaction date` becomes `effective_date`; `posting date` becomes `posting_date`. Output is reversed. |
+| `JTRUST` | `Date` (with a separate OCR time row), `Reference Number`, `Description`, `Debit`, `Credit`, `Balance` | OCR only. The time value is dropped because the model stores a date. Amounts may carry `Rp.` and use dot thousands/comma decimals. |
+
+### Telling the variants apart
+
+- **CIMB older vs `CIMB_V2`.** The older layout starts with a numeric `no` column
+  and has ten columns including `cheque_no`, `transaction`, and `ref_no`. The
+  newer layout starts with `Tgl. Txn` and `Tgl. Valuta`, has seven columns, and
+  contains a `SALDO AWAL` row.
+- **MANDIRI older vs `MANDIRI_V2`.** The older layout has separate
+  `Bank Reference` and `Customer Reference` columns plus one signed `Amount`
+  column (trailing `-` means debit). The newer layout has separate `Debit`,
+  `Credit`, and `Balance` columns.
+- **PERMATA older vs `PERMATA_V2`.** The older layout is a bordered table headed
+  by `No.` and `Post Date`, with sequential row numbers. The newer layout has
+  `transaction date`, `value date`, `reference no.`, `description`, and `amount`,
+  plus `Opening Balance`/`Closing Balance` rows.
+- **Everything else has one layout.** `BCA`, `BNI`, `BPJS`, `OCTOBIZ`, `MEGA`, and
+  `JTRUST` do not have a `_V2` variant.
+
+If the header names and column order do not match any row, the PDF is not one of
+the supported layouts. The API deliberately does not guess.
+
+## How parsing works
+
+Each bank and version has its own parser, tuned to the PDF sample it was built
+from. Two independent choices decide how a row is read:
+
+- **Where the text comes from:** the PDF's embedded text layer, or OCR.
+- **How columns are found:** `pdfplumber`'s table finder, or fixed X coordinates.
+
+`GET /api/v1/banks` exposes the first choice as `engine`; the second is internal
+to each parser. The client always chooses the parser with `bank`; the API does not
+auto-detect the layout or the engine.
+
+```text
+PDF
+ ├─ text layer available?
+ │   ├─ table borders are reliable
+ │   │   └─ pdfplumber find_table(lines)
+ │   ├─ borders are missing or unreliable
+ │   │   └─ pdfplumber find_table(explicit vertical lines)
+ │   └─ no usable table
+ │       └─ pdfplumber extract_words + fixed X bands
+ └─ scanned image
+     └─ pypdfium2 render → Tesseract image_to_data → word boxes + X/Y bands
+```
+
+This is a map of parser techniques, not a runtime decision tree. The requested
+bank code selects the parser and therefore the path.
+
+### Text layer vs OCR
+
+| Engine | Source | Parsers | Requirements |
+| --- | --- | --- | --- |
+| `text` | PDF embedded text layer via `pdfplumber` | all except `JTRUST` | none |
+| `ocr` | rendered page via `pypdfium2`, read by Tesseract | `JTRUST` | Tesseract installed |
+
+A text PDF sent to `JTRUST` and a scanned PDF sent to a text parser are both
+client mistakes; they usually end as `422 parse_failed` or `422 no_transactions`.
+`GET /api/v1/banks` reports `engine` and `available`. `available` is false for
+`JTRUST` when Tesseract is missing, and requesting it returns
+`503 ocr_unavailable`.
+
+A practical check: open the PDF and try to select text. If text is selectable, it
+is probably a text-layer PDF. If the page is only an image, it is a scan and
+needs OCR. This is a heuristic, not a guarantee; always use the bank code that
+matches the statement.
+
+### Table detection vs coordinates
+
+Both text strategies use `pdfplumber`; they differ in how columns are discovered.
+
+- **Drawn table lines.** `find_table(vertical_strategy="lines",
+  horizontal_strategy="lines")` uses the table borders drawn in the PDF. Used by
+  `BNI`, `BPJS`, and `PERMATA`.
+- **Explicit vertical lines.** `find_table(vertical_strategy="explicit",
+  explicit_vertical_lines=[...], horizontal_strategy="text")` uses known X
+  positions because the borders are missing or unreliable. Used by `BCA` and
+  `PERMATA_V2`.
+- **Word coordinates.** `extract_words()` returns each word's `x0`, `x1`, and
+  `top`. The parser assigns each word to a fixed X band, groups words by Y, and
+  reads the resulting rows. Used by `CIMB`, `CIMB_V2`, `OCTOBIZ`, `MANDIRI`,
+  `MANDIRI_V2`, and `MEGA`.
+- **OCR coordinates.** The scanned parser renders the page, asks Tesseract for
+  word boxes, then groups those boxes by X/Y. Used by `JTRUST`.
+
+The table finder is rule-based, not machine learning. It is more robust when the
+PDF draws real borders. Coordinate bands are precise for the sample layout but
+break when the bank changes column positions.
+
+### Parser method by bank
+
+| Parser | Engine | Extraction | Geometry |
+| --- | --- | --- | --- |
+| `BCA` | text | `find_table` | explicit vertical lines + text rows |
+| `BNI` | text | `find_table` | drawn table lines |
+| `BPJS` | text | `find_tables` | drawn table lines + header mapping |
+| `CIMB` | text | `extract_words` | 10 X bands |
+| `CIMB_V2` | text | `extract_words` | 7 X bands + top/bottom crop |
+| `OCTOBIZ` | text | `extract_words` | 11 X bands |
+| `PERMATA` | text | `find_table` | drawn table lines + header mapping |
+| `PERMATA_V2` | text | `find_table` | explicit lines + text rows |
+| `MANDIRI` | text | `extract_words` | 7 X bands + top/footer crop |
+| `MANDIRI_V2` | text | `extract_words` | 6 X bands + top/footer crop |
+| `MEGA` | text | `extract_words` | 8 X bands |
+| `JTRUST` | ocr | Tesseract `image_to_data` | 6 X bands + 20-point Y tolerance |
+
+### Why the layout is sample-specific
+
+The constants behind these strategies (`COLUMN_EDGES`, `COLUMN_BANDS`,
+`COLUMN_BOUNDARIES`, table top/footer positions, and Y tolerance) come from the
+samples that were available when the parser was written. The project does not
+ship a generic layout engine or bank auto-detection.
+
+Consequences:
+
+- The client must send the right `bank` code; the API never guesses.
+- A bank can have more than one layout, which is why `CIMB_V2`, `MANDIRI_V2`, and
+  `PERMATA_V2` exist.
+- A new layout needs a parser or new geometry constants, plus a sample and a
+  fixture before it can be trusted. It is not a configuration change.
+- Automated golden fixtures are not committed because real statements contain
+  personal financial data. A layout change can therefore break a parser without an
+  automated test catching it; the author checks it with private samples.
+- When the layout does not match, the parser returns `422 parse_failed` or
+  `422 no_transactions`; it does not invent rows.
+
+If a statement does not match any row in the source-column table, it is not one of
+the supported layouts.
 
 ## Architecture
 
@@ -179,13 +403,56 @@ curl -F "bank=BCA" -F "file=@statement.pdf" \
 The response is an `.xlsx` attachment with a generated name such as
 `statement-BCA-20261130-120000.xlsx`. The uploaded filename is never echoed.
 
-Errors use one envelope:
+### Using Postman
+
+Both statement endpoints receive a file upload as `multipart/form-data`. In
+Postman:
+
+1. Set the method to `POST`.
+2. Enter the URL, for example
+   `http://127.0.0.1:5000/api/v1/statements/parse`.
+3. Open **Body** and choose **form-data**.
+4. Add exactly two fields:
+
+   | Key | Type | Value |
+   | --- | --- | --- |
+   | `bank` | Text | a code or alias from the table above, e.g. `BCA` |
+   | `file` | **File** | choose the statement PDF |
+
+5. Do not set `Content-Type` manually. Postman adds
+   `multipart/form-data; boundary=...` itself; a manual header without a boundary
+   causes `415`.
+6. Click **Send**. For `/convert`, use the arrow next to **Send** and choose
+   **Send and Download** to save the workbook.
+
+`GET /api/v1/banks` and `GET /healthz` use `GET`, not `POST`.
+
+The curl examples use `-F` (send a multipart form field; `@` reads a local file)
+and `-o` (write the response to a local file). Those are curl client options, not
+API parameters; the server only sees the uploaded bytes and the `bank` field.
+
+### Common error responses
+
+| Status | `error.code` | What to check |
+| --- | --- | --- |
+| `405` | `method_not_allowed` | Use `POST` for parse/convert; `GET` only for health and banks |
+| `415` | `unsupported_media_type` | Use Body → form-data, choose a `.pdf` file, and remove a manual `Content-Type` header |
+| `400` | `invalid_request` | Send exactly one `file` and one `bank` |
+| `400` | `unsupported_bank` | Use a code or alias from the supported table |
+| `422` | `invalid_pdf` | The file is not a readable, unencrypted PDF |
+| `422` | `too_many_pages` | Lower the page count or raise `BSP_MAX_PAGES` / `BSP_MAX_OCR_PAGES` |
+| `422` | `parse_failed` | The layout is not recognized; check the bank code or try the `_V2` variant |
+| `422` | `no_transactions` | The parser found no rows; usually the wrong bank code |
+| `503` | `ocr_unavailable` | `JTRUST` was requested but Tesseract is not installed |
+
+The response body always carries the exact code:
 
 ```json
-{"error": {"code": "invalid_pdf", "message": "...", "details": {}}}
+{"error": {"code": "parse_failed", "message": "...", "details": {}}}
 ```
 
-The full contract is in `docs/openapi.yaml`.
+The server log records the status and request ID only, not the error detail or
+statement content. The full contract is in `docs/openapi.yaml`.
 
 ## Excel workbook
 
@@ -210,12 +477,13 @@ statement text cannot execute as a formula when the file is opened.
 2. Keep the layout knowledge in that module: column boundaries, continuation
    rules, and balance detection. Return typed `Transaction` objects; never a
    DataFrame or a PDF library object.
-3. Add one entry to `PARSERS` in `app/parsers/registry.py` and any legacy alias to
-   `ALIASES`. There is no dynamic import from user input.
-4. Add a synthetic or anonymized fixture under `tests/fixtures/<bank>/` and an
-   expected JSON file, then a golden test. Fixtures are owner-deferred today, but
-   the layout is ready for them.
-5. Update the supported-formats table and the parser's warnings. Never log or
+3. Add one entry to `PARSERS` in `app/parsers/registry.py` and any compatibility
+   alias to `ALIASES`. There is no dynamic import from user input.
+4. Automated golden tests need an anonymized or synthetic statement. Real
+   statements cannot be committed because they contain personal financial data.
+   Add a fixture under `tests/fixtures/<bank>/` only when a safe sample exists;
+   otherwise verify the parser with a private sample.
+5. Update the supported bank codes table and the parser's warnings. Never log or
    commit statement content.
 
 ## Testing and verification
@@ -226,8 +494,13 @@ make cov         # coverage
 make check       # ruff, mypy, pytest
 ```
 
-The suite runs without network access and without real bank data. OCR tests are
-opt-in with `pytest -m ocr` and are skipped when Tesseract is absent.
+The automated suite runs without network access and without real bank data; API
+tests use synthetic `%PDF-` bytes and fake parsers. OCR tests are opt-in with
+`pytest -m ocr` and are skipped when Tesseract is absent.
+
+Parser accuracy is checked manually with private statements. Real statements
+cannot be uploaded to GitHub because they contain personal financial data, so the
+repository has no golden fixtures yet.
 
 ## Measurements
 
@@ -246,8 +519,8 @@ statement, then record the results here.
 
 | Case | Pages | Rows | Median parse | Peak RSS | Machine |
 | --- | --- | --- | --- | --- | --- |
-| Text statement | pending owner sample | | | | |
-| OCR statement (JTRUST) | pending owner sample | | | | |
+| Text statement | pending a private sample | | | | |
+| OCR statement (JTRUST) | pending a private sample | | | | |
 
 PRD targets, not guarantees: a text statement up to 50 pages under 5 seconds at
 p95, an OCR statement up to 10 pages under 60 seconds, and a 50-page text
@@ -273,11 +546,13 @@ block on every path, including errors. Logs record the request ID, bank code,
 file size, page count, duration, and outcome, but never file contents, account
 numbers, names, original filenames, or transaction descriptions. Use synthetic or
 anonymized statements for development and tests; never commit a real statement.
+This is also why the repository does not ship real statement fixtures: they cannot
+be uploaded to GitHub.
 
 ## Limitations
 
-- Golden fixtures and automated layout-variant coverage are deferred; parsers are
-  verified manually by the owner.
+- Real statements cannot be committed, so there are no golden fixtures yet;
+  parser accuracy is checked manually with private samples.
 - The OCR path needs Tesseract and is slower; `BSP_MAX_OCR_PAGES` bounds it.
 - The API is synchronous. There is no queue, database, UI, bank auto-detection, or
   authentication.
