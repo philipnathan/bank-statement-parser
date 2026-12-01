@@ -13,7 +13,7 @@ from flask.testing import FlaskClient
 
 from app.config import Settings
 from app.domain.errors import OcrUnavailable, ParseFailed
-from app.domain.models import ParseResult, Transaction
+from app.domain.models import ParseResult, Table, TableColumn, Transaction
 from app.parsers.registry import PARSERS
 from app.services import conversion
 from app.services.conversion import ConversionService
@@ -60,6 +60,29 @@ class EmptyParser(FakeParser):
         return ParseResult(bank=self.code, transactions=(), metadata={"pages": 1})
 
 
+class TableParser(FakeParser):
+    code = "TABLE"
+
+    def parse(self, pdf_path: Path) -> ParseResult:
+        return ParseResult(
+            bank=self.code,
+            transactions=(),
+            warnings=(),
+            metadata={"pages": 1, "parser_version": "1"},
+            table=Table(
+                columns=(
+                    TableColumn("No.", "integer"),
+                    TableColumn("Amount", "money"),
+                    TableColumn("Note"),
+                ),
+                rows=(
+                    (1, Decimal("1234.50"), "baris pertama"),
+                    (2, None, "=SUM(A1:A2)"),
+                ),
+            ),
+        )
+
+
 class FakeOcrParser:
     code = "FAKE_OCR"
     display_name = "Fake OCR Bank"
@@ -78,6 +101,7 @@ def fake_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(PARSERS, "FAKE", FakeParser)
     monkeypatch.setitem(PARSERS, "FAIL", FailingParser)
     monkeypatch.setitem(PARSERS, "EMPTY", EmptyParser)
+    monkeypatch.setitem(PARSERS, "TABLE", TableParser)
     monkeypatch.setitem(PARSERS, "FAKE_OCR", FakeOcrParser)
 
 
@@ -155,6 +179,27 @@ def test_parse_returns_the_documented_shape(
     assert transaction["credit"] == "1500000.00"
     assert transaction["balance"] == "2500000.00"
     assert transaction["debit"] is None
+
+
+def test_parse_table_only_result_returns_the_legacy_table(
+    client: FlaskClient,
+    fake_registry: None,
+    one_page: None,
+) -> None:
+    response = _post(client, bank="TABLE")
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["transactions"] == []
+    assert body["table"]["columns"] == [
+        {"name": "No.", "kind": "integer"},
+        {"name": "Amount", "kind": "money"},
+        {"name": "Note", "kind": "text"},
+    ]
+    assert body["table"]["rows"] == [
+        [1, "1234.50", "baris pertama"],
+        [2, None, "=SUM(A1:A2)"],
+    ]
 
 
 def test_missing_file_returns_invalid_request(
@@ -251,12 +296,37 @@ def test_encrypted_pdf_returns_invalid_pdf(
         def __init__(self, _path: str) -> None:
             pass
 
+        def decrypt(self, _password: str) -> int:
+            return 0
+
     monkeypatch.setattr(conversion, "PdfReader", EncryptedReader)
 
     response = _post(client)
 
     assert response.status_code == 422
     assert _error_code(response) == "invalid_pdf"
+
+
+def test_permission_only_encrypted_pdf_is_readable(
+    client: FlaskClient,
+    fake_registry: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class PermissionOnlyReader:
+        is_encrypted = True
+        pages = [object()]
+
+        def __init__(self, _path: str) -> None:
+            pass
+
+        def decrypt(self, _password: str) -> int:
+            return 1
+
+    monkeypatch.setattr(conversion, "PdfReader", PermissionOnlyReader)
+
+    response = _post(client)
+
+    assert response.status_code == 200
 
 
 def test_text_page_limit_returns_too_many_pages(

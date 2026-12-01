@@ -73,3 +73,21 @@ def parse_money(
 
     amount = Decimal(normalized)
     return -amount if negative else amount
+
+
+def try_parse_money(
+    value: str | None,
+    *,
+    thousands: str,
+    decimal: str,
+) -> Decimal | None:
+    """Parse a money cell for a legacy table without dropping the row.
+
+    Legacy ``pd.to_numeric(errors="coerce")`` kept the row and left the cell
+    blank when a value was malformed. This helper mirrors that: a bad value
+    becomes ``None`` instead of raising, so the table keeps its row.
+    """
+    try:
+        return parse_money(value, thousands=thousands, decimal=decimal)
+    except ValueError:
+        return None

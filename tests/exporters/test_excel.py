@@ -6,7 +6,7 @@ import pytest
 from openpyxl import load_workbook
 from openpyxl.workbook.workbook import Workbook
 
-from app.domain.models import ParseResult, Transaction
+from app.domain.models import ParseResult, Table, TableColumn, Transaction
 from app.exporters.excel import export_workbook
 
 
@@ -57,6 +57,44 @@ def test_workbook_has_the_two_documented_sheets() -> None:
     workbook = _load(export_workbook(_result()))
 
     assert workbook.sheetnames == ["Transactions", "Metadata"]
+
+
+def test_table_result_writes_the_legacy_columns_and_values() -> None:
+    result = ParseResult(
+        bank="BPJS",
+        transactions=(),
+        metadata={"pages": 2, "parser_version": "1", "duration_ms": 12},
+        table=Table(
+            columns=(
+                TableColumn("No.", "integer"),
+                TableColumn("Amount", "money"),
+                TableColumn("Note"),
+            ),
+            rows=(
+                (1, Decimal("1234.50"), "baris pertama"),
+                (2, None, "=SUM(A1:A2)"),
+            ),
+        ),
+    )
+
+    workbook = _load(export_workbook(result))
+    sheet = workbook["Transactions"]
+
+    assert [sheet.cell(row=1, column=column).value for column in range(1, 4)] == [
+        "No.",
+        "Amount",
+        "Note",
+    ]
+    assert sheet["A2"].value == 1
+    assert float(sheet["B2"].value) == 1234.5
+    assert sheet["B2"].number_format == "#,##0.00"
+    assert sheet["C2"].value == "baris pertama"
+    assert sheet["A3"].value == 2
+    assert sheet["B3"].value is None
+    assert sheet["C3"].value == "=SUM(A1:A2)"
+    assert sheet["C3"].data_type == "s"
+    assert sheet.freeze_panes == "A2"
+    assert sheet.auto_filter.ref == "A1:C3"
 
 
 def test_transactions_sheet_has_the_unified_columns_and_values() -> None:

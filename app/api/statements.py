@@ -5,7 +5,7 @@ service, and shape the response. PDF work, temporary files, parser selection,
 and workbook writing stay in the service and exporter.
 """
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
 from typing import BinaryIO, cast
@@ -14,7 +14,7 @@ from flask import Blueprint, Response, current_app, jsonify, request, send_file
 
 from app.api.errors import APIError
 from app.config import Settings
-from app.domain.models import ParseResult, Transaction
+from app.domain.models import ParseResult, Table, Transaction
 from app.logging import get_request_id
 from app.services.conversion import ConversionService
 
@@ -84,7 +84,7 @@ def _read_upload() -> tuple[BinaryIO, str]:
 
 
 def _serialize_result(result: ParseResult) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "request_id": get_request_id(),
         "bank": result.bank,
         "metadata": dict(result.metadata),
@@ -93,6 +93,26 @@ def _serialize_result(result: ParseResult) -> dict[str, object]:
         "transactions": [_serialize_transaction(row) for row in result.transactions],
         "warnings": list(result.warnings),
     }
+    if result.table is not None:
+        payload["table"] = _serialize_table(result.table)
+    return payload
+
+
+def _serialize_table(table: Table) -> dict[str, object]:
+    return {
+        "columns": [{"name": column.name, "kind": column.kind} for column in table.columns],
+        "rows": [[_serialize_cell(value) for value in row] for row in table.rows],
+    }
+
+
+def _serialize_cell(value: str | int | Decimal | date | datetime | None) -> object:
+    if isinstance(value, Decimal):
+        return f"{value:.2f}"
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return value
 
 
 def _serialize_transaction(transaction: Transaction) -> dict[str, object]:

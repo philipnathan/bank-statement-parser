@@ -265,6 +265,9 @@ def test_encrypted_pdf_returns_invalid_pdf(
         def __init__(self, _path: str) -> None:
             pass
 
+        def decrypt(self, _password: str) -> int:
+            return 0
+
     monkeypatch.setattr(conversion, "PdfReader", EncryptedReader)
 
     response = _post(client)

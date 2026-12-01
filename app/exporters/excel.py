@@ -10,7 +10,7 @@ with a formula prefix is forced to the string data type, so a statement
 description can never execute when the workbook is opened.
 """
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
 from typing import Any, Final, cast
@@ -21,7 +21,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from app.domain.models import ParseResult, Transaction
+from app.domain.models import ParseResult, Table, Transaction
 
 XLSX_MEDIA_TYPE: Final = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -43,7 +43,18 @@ _COLUMN_WIDTHS: Final = (6, 12, 14, 50, 20, 20, 16, 16, 16)
 
 _MONEY_FORMAT: Final = "#,##0.00"
 _DATE_FORMAT: Final = "yyyy-mm-dd"
+_DATETIME_FORMAT: Final = "yyyy-mm-dd hh:mm"
 _PAGE_FORMAT: Final = "0"
+
+# Legacy tables have bank-specific columns, so the width follows the column kind
+# rather than a fixed position.
+_TABLE_WIDTHS_BY_KIND: Final = {
+    "integer": 8,
+    "money": 16,
+    "date": 12,
+    "datetime": 20,
+    "text": 20,
+}
 
 # Excel and LibreOffice can treat these leading characters as the start of a
 # formula or a DDE payload. Tab and carriage return are included because some
@@ -69,7 +80,10 @@ def export_workbook(result: ParseResult, *, sheet_name: str = "Transactions") ->
     workbook = Workbook()
     transactions = cast(Worksheet, workbook.active)
     transactions.title = sheet_name
-    _write_transactions(transactions, result.transactions)
+    if result.table is not None:
+        _write_table(transactions, result.table)
+    else:
+        _write_transactions(transactions, result.transactions)
     _write_metadata(workbook.create_sheet("Metadata"), result)
 
     buffer = BytesIO()
@@ -89,6 +103,64 @@ def _write_transactions(worksheet: Worksheet, rows: tuple[Transaction, ...]) -> 
 
     worksheet.freeze_panes = "A2"
     worksheet.auto_filter.ref = f"A1:I{max(1, len(rows) + 1)}"
+
+
+def _write_table(worksheet: Worksheet, table: Table) -> None:
+    """Write a legacy table with its own column names and order."""
+    headers = tuple(column.name for column in table.columns)
+    widths = tuple(_TABLE_WIDTHS_BY_KIND.get(column.kind, 20) for column in table.columns)
+    _write_header(worksheet, headers)
+    _set_widths(worksheet, widths)
+
+    for row_index, row in enumerate(table.rows, start=2):
+        for column_index, (column, value) in enumerate(
+            zip(table.columns, row, strict=False),
+            start=1,
+        ):
+            _write_table_cell(
+                _cell(worksheet, row_index, column_index),
+                value,
+                column.kind,
+            )
+
+    worksheet.freeze_panes = "A2"
+    last_column = get_column_letter(max(1, len(table.columns)))
+    worksheet.auto_filter.ref = f"A1:{last_column}{max(1, len(table.rows) + 1)}"
+
+
+def _write_table_cell(
+    cell: Cell,
+    value: str | int | Decimal | date | datetime | None,
+    kind: str,
+) -> None:
+    if value is None:
+        return
+    if kind == "money":
+        if isinstance(value, Decimal):
+            _write_money(cell, value)
+        else:
+            _write_text(cell, str(value))
+        return
+    if kind == "date":
+        if isinstance(value, datetime):
+            _write_date(cell, value.date())
+        elif isinstance(value, date):
+            _write_date(cell, value)
+        else:
+            _write_text(cell, str(value))
+        return
+    if kind == "datetime":
+        if isinstance(value, datetime):
+            _write_datetime(cell, value)
+        elif isinstance(value, date):
+            _write_date(cell, value)
+        else:
+            _write_text(cell, str(value))
+        return
+    if kind == "integer" and isinstance(value, int):
+        _write_number(cell, value, _PAGE_FORMAT)
+        return
+    _write_text(cell, str(value))
 
 
 def _write_transaction_row(worksheet: Worksheet, row: int, transaction: Transaction) -> None:
@@ -175,6 +247,11 @@ def _write_date(cell: Cell, value: date | None) -> None:
         return
     cell.value = value
     cell.number_format = _DATE_FORMAT
+
+
+def _write_datetime(cell: Cell, value: datetime) -> None:
+    cell.value = value
+    cell.number_format = _DATETIME_FORMAT
 
 
 def _write_text(cell: Cell, value: str | None) -> None:

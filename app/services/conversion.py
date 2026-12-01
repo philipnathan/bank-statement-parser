@@ -123,7 +123,8 @@ class ConversionService:
             result = parser.parse(path)
             duration_ms = int(round((time.perf_counter() - started) * 1000))
 
-        if not result.transactions:
+        has_table_rows = result.table is not None and bool(result.table.rows)
+        if not result.transactions and not has_table_rows:
             raise NoTransactions()
 
         metadata = dict(result.metadata)
@@ -151,7 +152,9 @@ class ConversionService:
     def _page_count(path: Path) -> int:
         try:
             reader = PdfReader(str(path))
-            if reader.is_encrypted:
+            # The legacy tool opened permission-only PDFs with an empty user
+            # password. Try the same; a real password still fails.
+            if reader.is_encrypted and not reader.decrypt(""):
                 raise InvalidPDF()
             return len(reader.pages)
         except (PdfReadError, OSError) as exc:
