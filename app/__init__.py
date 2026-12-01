@@ -7,7 +7,10 @@ blueprints, and error handlers. Importing this module must not create an app;
 
 from flask import Flask
 
+from app.api.banks import banks_bp
 from app.api.errors import register_error_handlers
+from app.api.health import health_bp
+from app.api.statements import statements_bp
 from app.config import Settings
 from app.logging import configure_logging, init_request_context
 
@@ -35,12 +38,6 @@ def create_app(settings: Settings | None = None) -> Flask:
 
     configure_logging(resolved)
     init_request_context(app)
-
-    # Imported inside the factory so the module graph stays acyclic as blueprints
-    # start importing services in later milestones.
-    from app.api.banks import banks_bp
-    from app.api.health import health_bp
-    from app.api.statements import statements_bp
 
     app.register_blueprint(health_bp)
     app.register_blueprint(banks_bp)

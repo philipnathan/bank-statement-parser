@@ -66,15 +66,14 @@ parser; it does not read the bank name from the PDF.
 | `CIMB_V2` | Bank CIMB Niaga, newer layout | `CIMB V2` | text |
 | `OCTOBIZ` | Octobiz | `OCTO` | text |
 | `PERMATA` | Bank Permata, older layout | — | text |
-| `PERMATA_V2` | Bank Permata, newer layout | `PERMATA_NEW`, `NEW_PERMATA_1`, `PERMATA NEW` | text |
+| `PERMATA_V2` | Bank Permata, newer layout | `PERMATA V2` | text |
 | `MANDIRI` | Bank Mandiri, older layout | — | text |
 | `MANDIRI_V2` | Bank Mandiri, newer layout | `MANDIRI V2` | text |
 | `MEGA` | Bank Mega | — | text |
 | `JTRUST` | J Trust Bank, scanned statement | — | OCR |
 
 All twelve formats are implemented. `PERMATA_V2` is the canonical code for the
-newer Permata layout; `PERMATA_NEW`, `NEW_PERMATA_1`, and `PERMATA NEW` remain
-accepted as compatibility aliases.
+newer Permata layout; `PERMATA V2` is accepted as its alias.
 
 Automated golden tests are not included because they would need statement data,
 and real statements are private and cannot be uploaded to GitHub. An anonymized
@@ -105,8 +104,7 @@ BNI
 CIMB_V2
 cimb v2
 PERMATA_V2
-PERMATA_NEW
-NEW_PERMATA_1
+PERMATA V2
 MANDIRI V2
 OCTO
 JTRUST
@@ -116,9 +114,10 @@ JTRUST
 
 This table comes from the parser code. Open the statement and compare its
 transaction-table header and column order with the rows below; that is usually
-enough to pick the code. The API always returns the same nine unified fields; the
-table only explains which source columns a parser reads. Not every source column
-becomes a unified field; the right column says which ones are used.
+enough to pick the code. The JSON includes `table` with the legacy column names
+and rows for every format. Layouts that map cleanly also include `transactions`
+for the unified fields. Not every source column becomes a unified field; the
+table preserves the ones that do not.
 
 | Code | Source columns, left to right | Mapping and recognition |
 | --- | --- | --- |
@@ -389,8 +388,9 @@ curl -F "bank=BCA" -F "file=@statement.pdf" \
 ```
 
 The response contains `request_id`, `bank`, `metadata`, opening/closing balances,
-transactions, and non-sensitive warnings. Money is a two-decimal string; dates
-are ISO `YYYY-MM-DD`.
+`transactions`, a `table` object with the legacy `columns` and `rows`, and
+non-sensitive warnings. Money is a two-decimal string; dates are ISO
+`YYYY-MM-DD`.
 
 ### Convert to Excel
 
@@ -439,7 +439,7 @@ API parameters; the server only sees the uploaded bytes and the `bank` field.
 | `415` | `unsupported_media_type` | Use Body → form-data, choose a `.pdf` file, and remove a manual `Content-Type` header |
 | `400` | `invalid_request` | Send exactly one `file` and one `bank` |
 | `400` | `unsupported_bank` | Use a code or alias from the supported table |
-| `422` | `invalid_pdf` | The file is not a readable, unencrypted PDF |
+| `422` | `invalid_pdf` | The file is not a readable PDF, or it requires a password |
 | `422` | `too_many_pages` | Lower the page count or raise `BSP_MAX_PAGES` / `BSP_MAX_OCR_PAGES` |
 | `422` | `parse_failed` | The layout is not recognized; check the bank code or try the `_V2` variant |
 | `422` | `no_transactions` | The parser found no rows; usually the wrong bank code |
@@ -458,10 +458,12 @@ statement content. The full contract is in `docs/openapi.yaml`.
 
 The workbook has two sheets:
 
-- `Transactions` (renamed by `BSP_EXCEL_SHEET_NAME`): one row per transaction
-  with `page`, `posting_date`, `effective_date`, `description`, `branch`,
-  `reference`, `debit`, `credit`, and `balance`. The header is bold and frozen,
-  the used range has an auto-filter, dates use `yyyy-mm-dd`, and money uses
+- `Transactions` (renamed by `BSP_EXCEL_SHEET_NAME`): the bank's legacy columns
+  and rows, taken from the parser's `table`. For layouts that only have unified
+  transaction fields, the sheet falls back to `page`, `posting_date`,
+  `effective_date`, `description`, `branch`, `reference`, `debit`, `credit`, and
+  `balance`. The header is bold and frozen, the used range has an auto-filter,
+  dates use `yyyy-mm-dd`, date-times use `yyyy-mm-dd hh:mm`, and money uses
   `#,##0.00`.
 - `Metadata`: bank, pages, parser version, duration, opening/closing balance, and
   warnings.
@@ -475,8 +477,9 @@ statement text cannot execute as a formula when the file is opened.
 1. Create `app/parsers/<bank>.py` with `code`, `display_name`, `aliases`,
    `engine`, and `parse(pdf_path: Path) -> ParseResult`.
 2. Keep the layout knowledge in that module: column boundaries, continuation
-   rules, and balance detection. Return typed `Transaction` objects; never a
-   DataFrame or a PDF library object.
+   rules, and balance detection. Return a `ParseResult` with `transactions` for
+   the unified fields and/or a `table` for the legacy columns; never a DataFrame
+   or a PDF library object.
 3. Add one entry to `PARSERS` in `app/parsers/registry.py` and any compatibility
    alias to `ALIASES`. There is no dynamic import from user input.
 4. Automated golden tests need an anonymized or synthetic statement. Real
