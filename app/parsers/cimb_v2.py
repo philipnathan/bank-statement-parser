@@ -6,19 +6,21 @@ table starts at ``SALDO AWAL``. Dates are ``dd/mm`` without a year, so the year
 comes from the statement period via ``period.py``.
 
 The legacy code keeps ``SALDO AWAL`` as the first transaction and emits rows in
-document order; both behaviors are preserved.
+document order; both behaviors are preserved. The legacy table keeps
+``post_date``, ``eff_date``, ``cheque_no``, ``description``, ``debit``,
+``credit``, and ``balance``.
 """
 
 import re
-from dataclasses import replace
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-from app.domain.models import ParseResult, Transaction
+from app.domain.models import ParseResult, Table, TableColumn, Transaction
 from app.parsers.document import open_statement, page_count
-from app.parsers.money import parse_money
+from app.parsers.money import try_parse_money
 from app.parsers.period import parse_day_month, period_bounds
 
 # Left and right X edges (in points) for the seven CIMB_V2 columns: posting date,
@@ -54,6 +56,28 @@ _SKIP_TEXT = {
     "saldo",
 }
 
+_LEGACY_COLUMNS: tuple[TableColumn, ...] = (
+    TableColumn("post_date"),
+    TableColumn("eff_date"),
+    TableColumn("cheque_no"),
+    TableColumn("description"),
+    TableColumn("debit", "money"),
+    TableColumn("credit", "money"),
+    TableColumn("balance", "money"),
+)
+
+
+@dataclass(slots=True)
+class _Pending:
+    page: int
+    post_date: str
+    eff_date: str
+    cheque_no: str
+    description: str
+    debit: Decimal | None
+    credit: Decimal | None
+    balance: Decimal | None
+
 
 class CimbV2Parser:
     """Extract transactions from the newer CIMB Niaga layout."""
@@ -84,15 +108,28 @@ class CimbV2Parser:
                 for row in _group_words(words):
                     rows.append((row, page_number))
 
-        transactions, opening_text = _parse_rows(rows, period, warnings)
+        transactions, table_rows, opening_text = _parse_rows(rows, period, warnings)
         if opening_text:
             transactions.insert(0, _opening_transaction(opening_text, warnings))
+            table_rows.insert(
+                0,
+                (
+                    "",
+                    "",
+                    "",
+                    "SALDO AWAL",
+                    None,
+                    None,
+                    try_parse_money(opening_text, thousands=",", decimal="."),
+                ),
+            )
 
         return ParseResult(
             bank=self.code,
             transactions=tuple(transactions),
             warnings=tuple(warnings),
             metadata={"pages": pages, "parser_version": "1"},
+            table=Table(columns=_LEGACY_COLUMNS, rows=tuple(table_rows)),
         )
 
 
@@ -128,12 +165,31 @@ def _parse_rows(
     rows: list[tuple[list[str], int]],
     period: tuple[date, date] | None,
     warnings: list[str],
-) -> tuple[list[Transaction], str | None]:
+) -> tuple[list[Transaction], list[tuple[str | Decimal | None, ...]], str | None]:
     transactions: list[Transaction] = []
-    current: Transaction | None = None
+    table_rows: list[tuple[str | Decimal | None, ...]] = []
+    current: _Pending | None = None
     opening_text: str | None = None
     table_started = False
     pre_description: list[str] = []
+
+    def flush_current() -> None:
+        nonlocal current
+        if current is None:
+            return
+        transactions.append(_to_transaction(current, period, warnings))
+        table_rows.append(
+            (
+                current.post_date,
+                current.eff_date,
+                current.cheque_no,
+                _clean_text(current.description),
+                current.debit,
+                current.credit,
+                current.balance,
+            )
+        )
+        current = None
 
     for row, page_number in rows:
         cells = _row_cells(row)
@@ -151,8 +207,7 @@ def _parse_rows(
             continue
 
         if _is_date(posting_text):
-            if current is not None:
-                transactions.append(_clean_transaction(current))
+            flush_current()
 
             full_description = (
                 (" ".join(pre_description) + " " + description).strip()
@@ -160,74 +215,61 @@ def _parse_rows(
                 else description
             )
             pre_description = []
-            current = _new_transaction(
-                cells,
-                page_number,
-                period,
-                full_description,
-                warnings,
-            )
+            current = _new_pending(cells, page_number, full_description)
             continue
 
         if posting_text == "" and description and description.lower() not in _SKIP_TEXT:
             if current is not None:
-                current = replace(
-                    current,
-                    description=f"{current.description} {description}",
-                )
+                current.description = f"{current.description} {description}"
             else:
                 pre_description.append(description)
 
-    if current is not None:
-        transactions.append(_clean_transaction(current))
-
-    return transactions, opening_text
+    flush_current()
+    return transactions, table_rows, opening_text
 
 
-def _new_transaction(
-    row: list[str],
-    page_number: int,
+def _new_pending(row: list[str], page_number: int, description: str) -> _Pending:
+    return _Pending(
+        page=page_number,
+        post_date=row[0],
+        eff_date=row[1],
+        cheque_no=row[3],
+        description=description,
+        debit=try_parse_money(row[4], thousands=",", decimal="."),
+        credit=try_parse_money(row[5], thousands=",", decimal="."),
+        balance=try_parse_money(row[6], thousands=",", decimal="."),
+    )
+
+
+def _to_transaction(
+    pending: _Pending,
     period: tuple[date, date] | None,
-    description: str,
     warnings: list[str],
-) -> Transaction | None:
-    posting_text, effective_text = row[0], row[1]
-    posting_date = parse_day_month(posting_text, period)
-    effective_date = parse_day_month(effective_text, period)
+) -> Transaction:
+    posting_date = parse_day_month(pending.post_date, period)
+    effective_date = parse_day_month(pending.eff_date, period)
 
-    if period is not None and posting_text and posting_date is None:
-        warnings.append(f"A row on page {page_number} has an invalid posting date.")
-    if period is not None and effective_text and effective_date is None:
-        warnings.append(f"A row on page {page_number} has an invalid effective date.")
-
-    try:
-        debit = _money(row[4])
-        credit = _money(row[5])
-        balance = _money(row[6])
-    except ValueError:
-        warnings.append(
-            f"A row on page {page_number} was skipped because its amount could not be parsed."
-        )
-        return None
+    if period is not None and pending.post_date and posting_date is None:
+        warnings.append(f"A row on page {pending.page} has an invalid posting date.")
+    if period is not None and pending.eff_date and effective_date is None:
+        warnings.append(f"A row on page {pending.page} has an invalid effective date.")
 
     return Transaction(
-        page=page_number,
+        page=pending.page,
         posting_date=posting_date,
         effective_date=effective_date,
-        description=_clean_text(description),
-        debit=debit,
-        credit=credit,
-        balance=balance,
-        reference=row[3] or None,
+        description=_clean_text(pending.description),
+        debit=pending.debit,
+        credit=pending.credit,
+        balance=pending.balance,
+        reference=pending.cheque_no or None,
     )
 
 
 def _opening_transaction(opening_text: str, warnings: list[str]) -> Transaction:
-    try:
-        balance = _money(opening_text)
-    except ValueError:
+    balance = try_parse_money(opening_text, thousands=",", decimal=".")
+    if balance is None:
         warnings.append("The opening balance could not be parsed.")
-        balance = None
 
     return Transaction(
         page=1,
@@ -247,15 +289,6 @@ def _row_cells(row: list[str]) -> list[str]:
 
 def _is_date(value: str) -> bool:
     return _DATE_PATTERN.fullmatch(value) is not None
-
-
-def _clean_transaction(transaction: Transaction) -> Transaction:
-    return replace(transaction, description=_clean_text(transaction.description))
-
-
-def _money(value: str) -> Decimal | None:
-    """Parse a CIMB_V2 money cell; the layout uses comma thousands and dot decimals."""
-    return parse_money(value, thousands=",", decimal=".")
 
 
 def _clean_text(value: str) -> str:

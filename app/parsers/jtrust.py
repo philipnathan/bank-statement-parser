@@ -13,11 +13,12 @@ stores only the date, so the OCR time is dropped.
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-from app.domain.models import ParseResult, Transaction
+from app.domain.models import ParseResult, Table, TableColumn, Transaction
 from app.parsers.dates import parse_date
 from app.parsers.money import parse_money
 from app.parsers.ocr import OcrConfig, load_ocr_config, ocr_pages
@@ -35,11 +36,21 @@ _DATE_PATTERN = re.compile(r"^\d{2}/\d{2}/\d{4}$")
 _TIME_PATTERN = re.compile(r"^\d{2}:\d{2}$")
 _CURRENCY_PATTERN = re.compile(r"(?i)\brp\.?\s*")
 
+_LEGACY_COLUMNS: tuple[TableColumn, ...] = (
+    TableColumn("Date", "datetime"),
+    TableColumn("Reference Number"),
+    TableColumn("Description"),
+    TableColumn("Debit", "money"),
+    TableColumn("Credit", "money"),
+    TableColumn("Balance", "money"),
+)
+
 
 @dataclass(slots=True)
 class _Pending:
     page: int
     date_text: str
+    time_text: str
     reference: str
     description: str
     debit: str
@@ -68,12 +79,13 @@ class JTrustParser:
             pages = page_number
             rows.extend(_rows_from_ocr(ocr_data, page_number))
 
-        transactions = _parse_rows(rows, warnings)
+        transactions, table = _parse_rows(rows, warnings)
         return ParseResult(
             bank=self.code,
             transactions=tuple(transactions),
             warnings=tuple(warnings),
             metadata={"pages": pages, "parser_version": "1"},
+            table=table,
         )
 
 
@@ -116,18 +128,26 @@ def _rows_from_ocr(
 def _parse_rows(
     rows: list[tuple[list[str], int]],
     warnings: list[str],
-) -> list[Transaction]:
+) -> tuple[list[Transaction], Table]:
     transactions: list[Transaction] = []
+    table_rows: list[tuple[datetime | str | Decimal | None, ...]] = []
     current: _Pending | None = None
     orphan_reference: str | None = None
+
+    def flush_current() -> None:
+        nonlocal current
+        if current is None:
+            return
+        transactions.append(_finish(current, warnings))
+        table_rows.append(_table_row(current))
+        current = None
 
     for row, page_number in rows:
         cells = _row_cells(row)
         date_text, reference = cells[0], cells[1]
 
         if _is_date(date_text):
-            if current is not None:
-                transactions.append(_finish(current, warnings))
+            flush_current()
 
             new_reference = reference or orphan_reference or ""
             if not reference and orphan_reference:
@@ -136,6 +156,7 @@ def _parse_rows(
             current = _Pending(
                 page=page_number,
                 date_text=date_text,
+                time_text="",
                 reference=new_reference,
                 description=cells[2],
                 debit=cells[3],
@@ -145,6 +166,7 @@ def _parse_rows(
             continue
 
         if _is_time(date_text) and current is not None:
+            current.time_text = date_text
             current.description = _join(current.description, cells[2])
             current.debit = _join(current.debit, cells[3])
             current.credit = _join(current.credit, cells[4])
@@ -162,10 +184,41 @@ def _parse_rows(
             current.credit = _join(current.credit, cells[4])
             current.balance = _join(current.balance, cells[5])
 
-    if current is not None:
-        transactions.append(_finish(current, warnings))
+    flush_current()
+    return transactions, Table(columns=_LEGACY_COLUMNS, rows=tuple(table_rows))
 
-    return transactions
+
+def _table_row(pending: _Pending) -> tuple[datetime | str | Decimal | None, ...]:
+    return (
+        _table_datetime(pending),
+        _clean_text(pending.reference),
+        _clean_text(pending.description),
+        _table_money(pending.debit),
+        _table_money(pending.credit),
+        _table_money(pending.balance),
+    )
+
+
+def _table_datetime(pending: _Pending) -> datetime | None:
+    try:
+        if pending.time_text:
+            return datetime.strptime(
+                f"{pending.date_text} {pending.time_text}",
+                "%d/%m/%Y %H:%M",
+            )
+        return datetime.strptime(pending.date_text, "%d/%m/%Y")
+    except ValueError:
+        return None
+
+
+def _table_money(value: str) -> Decimal | str | None:
+    text = _clean_amount(value)
+    if not text:
+        return Decimal("0")
+    try:
+        return parse_money(text, thousands=".", decimal=",")
+    except ValueError:
+        return text
 
 
 def _finish(pending: _Pending, warnings: list[str]) -> Transaction:

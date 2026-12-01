@@ -5,17 +5,21 @@ each word is assigned to one of ten horizontal bands and grouped into a row by i
 rounded vertical position. A new transaction starts when the first column is an
 integer. The legacy code inserts each transaction at the front, so the final order
 is reversed; that behavior is preserved.
+
+The legacy DataFrame kept all ten columns. The unified ``Transaction`` covers the
+common fields, and the legacy table keeps ``no``, ``transaction``, and both the
+cheque and reference numbers so nothing is lost.
 """
 
-from dataclasses import replace
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-from app.domain.models import ParseResult, Transaction
+from app.domain.models import ParseResult, Table, TableColumn, Transaction
 from app.parsers.dates import parse_date
 from app.parsers.document import open_statement, page_count
-from app.parsers.money import parse_money
+from app.parsers.money import try_parse_money
 
 # Left and right X edges (in points) for the ten CIMB columns: no, posting date,
 # effective date, cheque number, description, debit, credit, balance,
@@ -34,6 +38,34 @@ COLUMN_BANDS: tuple[tuple[float, float], ...] = (
 )
 
 _COLUMN_COUNT = 10
+
+_LEGACY_COLUMNS: tuple[TableColumn, ...] = (
+    TableColumn("no"),
+    TableColumn("post_date"),
+    TableColumn("eff_date"),
+    TableColumn("cheque_no"),
+    TableColumn("description"),
+    TableColumn("debit", "money"),
+    TableColumn("credit", "money"),
+    TableColumn("balance", "money"),
+    TableColumn("transaction"),
+    TableColumn("ref_no"),
+)
+
+
+@dataclass(slots=True)
+class _Pending:
+    page: int
+    no: str
+    post_date: str
+    eff_date: str
+    cheque_no: str
+    description: str
+    debit: Decimal | None
+    credit: Decimal | None
+    balance: Decimal | None
+    transaction: str
+    ref_no: str
 
 
 class CimbParser:
@@ -57,12 +89,13 @@ class CimbParser:
                 for row in _group_words(words):
                     rows.append((row, page_number))
 
-        transactions = _parse_rows(rows, warnings)
+        transactions, table = _parse_rows(rows, warnings)
         return ParseResult(
             bank=self.code,
             transactions=tuple(transactions),
             warnings=tuple(warnings),
             metadata={"pages": pages, "parser_version": "1"},
+            table=table,
         )
 
 
@@ -93,68 +126,81 @@ def _column_index(x_mid: float) -> int | None:
 def _parse_rows(
     rows: list[tuple[list[str], int]],
     warnings: list[str],
-) -> list[Transaction]:
+) -> tuple[list[Transaction], Table]:
     transactions: list[Transaction] = []
-    current: Transaction | None = None
+    table_rows: list[tuple[str | Decimal | None, ...]] = []
+    current: _Pending | None = None
 
     def flush_current() -> None:
         nonlocal current
-        if current is not None:
-            transactions.insert(0, _clean_transaction(current))
-            current = None
+        if current is None:
+            return
+        transactions.insert(0, _to_transaction(current, warnings))
+        table_rows.insert(
+            0,
+            (
+                current.no,
+                current.post_date,
+                current.eff_date,
+                current.cheque_no,
+                _clean_text(current.description),
+                current.debit,
+                current.credit,
+                current.balance,
+                current.transaction,
+                current.ref_no,
+            ),
+        )
+        current = None
 
     for row, page_number in rows:
         cells = _row_cells(row)
 
         if cells[0].isdigit():
             flush_current()
-            current = _new_transaction(cells, page_number, warnings)
+            current = _new_pending(cells, page_number)
             continue
 
         if current is not None and cells[4] and cells[4].lower() != "description":
-            current = replace(
-                current,
-                description=f"{current.description} {cells[4]}",
-            )
+            current.description = f"{current.description} {cells[4]}"
 
     flush_current()
-    return transactions
+    return transactions, Table(columns=_LEGACY_COLUMNS, rows=tuple(table_rows))
 
 
-def _new_transaction(
-    row: list[str],
-    page_number: int,
-    warnings: list[str],
-) -> Transaction | None:
-    posting_text = _date_text(row[1])
-    effective_text = _date_text(row[2])
-    posting_date = parse_date(posting_text)
-    effective_date = parse_date(effective_text)
+def _new_pending(row: list[str], page_number: int) -> _Pending:
+    return _Pending(
+        page=page_number,
+        no=row[0],
+        post_date=_date_text(row[1]),
+        eff_date=_date_text(row[2]),
+        cheque_no=row[3],
+        description=row[4],
+        debit=try_parse_money(row[5], thousands=",", decimal="."),
+        credit=try_parse_money(row[6], thousands=",", decimal="."),
+        balance=try_parse_money(row[7], thousands=",", decimal="."),
+        transaction=row[8],
+        ref_no=row[9],
+    )
 
-    if posting_text and posting_date is None:
-        warnings.append(f"A row on page {page_number} has an invalid posting date.")
-    if effective_text and effective_date is None:
-        warnings.append(f"A row on page {page_number} has an invalid effective date.")
 
-    try:
-        debit = _money(row[5])
-        credit = _money(row[6])
-        balance = _money(row[7])
-    except ValueError:
-        warnings.append(
-            f"A row on page {page_number} was skipped because its amount could not be parsed."
-        )
-        return None
+def _to_transaction(pending: _Pending, warnings: list[str]) -> Transaction:
+    posting_date = parse_date(pending.post_date)
+    effective_date = parse_date(pending.eff_date)
+    if pending.post_date and posting_date is None:
+        warnings.append(f"A row on page {pending.page} has an invalid posting date.")
+    if pending.eff_date and effective_date is None:
+        warnings.append(f"A row on page {pending.page} has an invalid effective date.")
 
     return Transaction(
-        page=page_number,
+        page=pending.page,
         posting_date=posting_date,
         effective_date=effective_date,
-        description=_clean_text(row[4]),
-        debit=debit,
-        credit=credit,
-        balance=balance,
-        reference=row[9] or row[3] or None,
+        description=_clean_text(pending.description),
+        debit=pending.debit,
+        credit=pending.credit,
+        balance=pending.balance,
+        reference=pending.ref_no or pending.cheque_no or None,
     )
 
 
@@ -167,15 +213,6 @@ def _row_cells(row: list[str]) -> list[str]:
     if len(cells) < _COLUMN_COUNT:
         cells.extend([""] * (_COLUMN_COUNT - len(cells)))
     return cells
-
-
-def _clean_transaction(transaction: Transaction) -> Transaction:
-    return replace(transaction, description=_clean_text(transaction.description))
-
-
-def _money(value: str) -> Decimal | None:
-    """Parse a CIMB money cell; the layout uses comma thousands and dot decimals."""
-    return parse_money(value, thousands=",", decimal=".")
 
 
 def _clean_text(value: str) -> str:

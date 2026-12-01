@@ -46,4 +46,4 @@ def test_list_banks_returns_every_registered_format(client: FlaskClient) -> None
     assert jtrust["engine"] == "ocr"
 
     permata = next(bank for bank in banks if bank["code"] == "PERMATA_V2")
-    assert set(permata["aliases"]) == {"PERMATA_NEW", "NEW_PERMATA_1", "PERMATA NEW"}
+    assert permata["aliases"] == ["PERMATA V2"]

@@ -18,10 +18,10 @@ from typing import Any, ClassVar, Literal
 
 from pdfplumber.pdf import PDF
 
-from app.domain.models import ParseResult, Transaction
+from app.domain.models import ParseResult, Table, TableColumn, Transaction
 from app.parsers.dates import parse_date
 from app.parsers.document import open_statement, page_count
-from app.parsers.money import parse_money
+from app.parsers.money import parse_money, try_parse_money
 
 # Left and right X edges (in points) for the six MANDIRI_V2 columns: posting
 # date, remark, reference, debit, credit, balance.
@@ -39,6 +39,16 @@ _DATE_PATTERN = re.compile(r"^\d{2}\s[A-Za-z]{3}\s\d{4},$")
 _TABLE_TOP_DEFAULT = 275.0
 _FOOTER_MARGIN = 50.0
 _ZERO = "0.00"
+
+_LEGACY_COLUMNS: tuple[TableColumn, ...] = (
+    TableColumn("No", "integer"),
+    TableColumn("Posting Date"),
+    TableColumn("Remark"),
+    TableColumn("Reference No."),
+    TableColumn("Debit", "money"),
+    TableColumn("Credit", "money"),
+    TableColumn("Balance", "money"),
+)
 
 
 @dataclass(slots=True)
@@ -76,14 +86,18 @@ class MandiriV2Parser:
                 for row in _group_words(words, table_top, float(page.height)):
                     rows.append((row, page_number))
 
-        transactions = _parse_rows(rows, warnings)
+        transactions, pending_rows = _parse_rows(rows, warnings)
         transactions.insert(0, _opening_transaction(opening))
+
+        table_rows = (("", "SALDO AWAL", "", None, None, opening), *pending_rows)
+        numbered_rows = tuple((number, *row) for number, row in enumerate(table_rows, start=1))
 
         return ParseResult(
             bank=self.code,
             transactions=tuple(transactions),
             warnings=tuple(warnings),
             metadata={"pages": pages, "parser_version": "1"},
+            table=Table(columns=_LEGACY_COLUMNS, rows=numbered_rows),
         )
 
 
@@ -151,9 +165,27 @@ def _column_index(x_mid: float) -> int | None:
 def _parse_rows(
     rows: list[tuple[list[str], int]],
     warnings: list[str],
-) -> list[Transaction]:
+) -> tuple[list[Transaction], list[tuple[str | Decimal | None, ...]]]:
     transactions: list[Transaction] = []
+    table_rows: list[tuple[str | Decimal | None, ...]] = []
     current: _Pending | None = None
+
+    def flush_current() -> None:
+        nonlocal current
+        if current is None:
+            return
+        transactions.append(_finish(current, warnings))
+        table_rows.append(
+            (
+                current.posting_text,
+                current.remark,
+                current.reference,
+                current.debit,
+                current.credit,
+                current.balance,
+            )
+        )
+        current = None
 
     for row, page_number in rows:
         cells = _row_cells(row)
@@ -161,29 +193,16 @@ def _parse_rows(
             continue
 
         if _is_date(cells[0]):
-            if current is not None:
-                transactions.append(_finish(current, warnings))
-
-            try:
-                debit = _money_cell(cells[3])
-                credit = _money_cell(cells[4])
-                balance = _money_cell(cells[5])
-            except ValueError:
-                warnings.append(
-                    f"A row on page {page_number} was skipped because its amount "
-                    "could not be parsed."
-                )
-                current = None
-                continue
+            flush_current()
 
             current = _Pending(
                 page=page_number,
                 posting_text=cells[0],
                 remark=cells[1],
                 reference=cells[2],
-                debit=debit,
-                credit=credit,
-                balance=balance,
+                debit=_money_cell(cells[3]),
+                credit=_money_cell(cells[4]),
+                balance=_money_cell(cells[5]),
             )
             continue
 
@@ -198,31 +217,14 @@ def _parse_rows(
             current.reference = _join(current.reference, cells[2])
 
         if cells[3] and current.debit is None and cells[3] != _ZERO:
-            try:
-                current.debit = _money_cell(cells[3])
-            except ValueError:
-                warnings.append(
-                    f"A row on page {page_number} has a debit that could not be parsed."
-                )
+            current.debit = _money_cell(cells[3])
         if cells[4] and current.credit is None and cells[4] != _ZERO:
-            try:
-                current.credit = _money_cell(cells[4])
-            except ValueError:
-                warnings.append(
-                    f"A row on page {page_number} has a credit that could not be parsed."
-                )
+            current.credit = _money_cell(cells[4])
         if cells[5] and current.balance is None:
-            try:
-                current.balance = _money_cell(cells[5])
-            except ValueError:
-                warnings.append(
-                    f"A row on page {page_number} has a balance that could not be parsed."
-                )
+            current.balance = _money_cell(cells[5])
 
-    if current is not None:
-        transactions.append(_finish(current, warnings))
-
-    return transactions
+    flush_current()
+    return transactions, table_rows
 
 
 def _finish(pending: _Pending, warnings: list[str]) -> Transaction:
@@ -250,7 +252,7 @@ def _parse_posting_date(value: str, page_number: int, warnings: list[str]) -> da
 def _money_cell(value: str) -> Decimal | None:
     if not value or value == _ZERO:
         return None
-    return _money(value)
+    return try_parse_money(value, thousands=",", decimal=".")
 
 
 def _opening_transaction(opening: Decimal) -> Transaction:
@@ -276,11 +278,6 @@ def _is_date(value: str) -> bool:
 
 def _join(first: str, second: str) -> str:
     return f"{first} {second}".strip() if first else second
-
-
-def _money(value: str) -> Decimal | None:
-    """Parse a MANDIRI_V2 money cell; the layout uses comma thousands and dot decimals."""
-    return parse_money(value, thousands=",", decimal=".")
 
 
 def _clean_text(value: str) -> str:

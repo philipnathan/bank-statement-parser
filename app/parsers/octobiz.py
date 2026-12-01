@@ -4,18 +4,23 @@ Ported from the legacy ``OCTOBIZ`` class. The layout is read from word
 coordinates across eleven horizontal bands. A row starts when column 0 begins
 with a date; later rows with description text continue the previous transaction.
 Rows are emitted in document order.
+
+The legacy DataFrame kept all eleven columns. The unified ``Transaction`` covers
+the common fields, and the legacy table keeps the payment type, every reference,
+the cheque number, and the transaction column so nothing is lost.
 """
 
 import re
-from dataclasses import replace
+from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-from app.domain.models import ParseResult, Transaction
+from app.domain.models import ParseResult, Table, TableColumn, Transaction
 from app.parsers.dates import parse_date
 from app.parsers.document import open_statement, page_count
-from app.parsers.money import parse_money
+from app.parsers.money import try_parse_money
 
 # Left and right X edges (in points) for the eleven OCTOBIZ columns: posting
 # date, payment date, payment type, other reference, bank reference, debit,
@@ -36,6 +41,36 @@ COLUMN_BANDS: tuple[tuple[float, float], ...] = (
 
 _COLUMN_COUNT = 11
 _DATE_PATTERN = re.compile(r"^\d{1,2}\s+\w+\s+\d{4}")
+
+_LEGACY_COLUMNS: tuple[TableColumn, ...] = (
+    TableColumn("Post Date", "date"),
+    TableColumn("Payment Date", "date"),
+    TableColumn("Payment Type"),
+    TableColumn("Other Reference"),
+    TableColumn("Bank Reference"),
+    TableColumn("Debit Amount", "money"),
+    TableColumn("Credit Amount", "money"),
+    TableColumn("Balance", "money"),
+    TableColumn("Description"),
+    TableColumn("Cheque No"),
+    TableColumn("Transaction"),
+)
+
+
+@dataclass(slots=True)
+class _Pending:
+    page: int
+    post_date: date | str | None
+    payment_date: date | str | None
+    payment_type: str
+    other_reference: str
+    bank_reference: str
+    debit: Decimal | None
+    credit: Decimal | None
+    balance: Decimal | None
+    description: str
+    cheque_no: str
+    transaction: str
 
 
 class OctobizParser:
@@ -59,12 +94,13 @@ class OctobizParser:
                 for row in _group_words(words):
                     rows.append((row, page_number))
 
-        transactions = _parse_rows(rows, warnings)
+        transactions, table = _parse_rows(rows, warnings)
         return ParseResult(
             bank=self.code,
             transactions=tuple(transactions),
             warnings=tuple(warnings),
             metadata={"pages": pages, "parser_version": "1"},
+            table=table,
         )
 
 
@@ -95,67 +131,94 @@ def _column_index(x_mid: float) -> int | None:
 def _parse_rows(
     rows: list[tuple[list[str], int]],
     warnings: list[str],
-) -> list[Transaction]:
+) -> tuple[list[Transaction], Table]:
     transactions: list[Transaction] = []
-    current: Transaction | None = None
+    table_rows: list[tuple[str | Decimal | date | None, ...]] = []
+    current: _Pending | None = None
+
+    def flush_current() -> None:
+        nonlocal current
+        if current is None:
+            return
+        transactions.append(_to_transaction(current, warnings))
+        table_rows.append(
+            (
+                current.post_date,
+                current.payment_date,
+                current.payment_type,
+                current.other_reference,
+                current.bank_reference,
+                current.debit,
+                current.credit,
+                current.balance,
+                _clean_text(current.description),
+                current.cheque_no,
+                current.transaction,
+            )
+        )
+        current = None
 
     for row, page_number in rows:
         cells = _row_cells(row)
 
         if _is_date(cells[0]):
-            if current is not None:
-                transactions.append(_clean_transaction(current))
-
-            current = _new_transaction(cells, page_number, warnings)
+            flush_current()
+            current = _new_pending(cells, page_number)
             continue
 
         if current is not None and cells[8] and cells[8].lower() != "description":
-            current = replace(
-                current,
-                description=f"{current.description} {cells[8]}",
-            )
+            current.description = f"{current.description} {cells[8]}"
 
-    if current is not None:
-        transactions.append(_clean_transaction(current))
-
-    return transactions
+    flush_current()
+    return transactions, Table(columns=_LEGACY_COLUMNS, rows=tuple(table_rows))
 
 
-def _new_transaction(
-    row: list[str],
-    page_number: int,
-    warnings: list[str],
-) -> Transaction | None:
-    posting_text = _date_text(row[0])
-    effective_text = _date_text(row[1])
+def _new_pending(row: list[str], page_number: int) -> _Pending:
+    return _Pending(
+        page=page_number,
+        post_date=_table_date(row[0]),
+        payment_date=_table_date(row[1]),
+        payment_type=row[2],
+        other_reference=row[3],
+        bank_reference=row[4],
+        debit=try_parse_money(row[5], thousands=",", decimal="."),
+        credit=try_parse_money(row[6], thousands=",", decimal="."),
+        balance=try_parse_money(row[7], thousands=",", decimal="."),
+        description=row[8],
+        cheque_no=row[9],
+        transaction=row[10],
+    )
+
+
+def _to_transaction(pending: _Pending, warnings: list[str]) -> Transaction:
+    posting_text = _date_text(str(pending.post_date or ""))
+    effective_text = _date_text(str(pending.payment_date or ""))
     posting_date = parse_date(posting_text)
     effective_date = parse_date(effective_text)
 
     if posting_text and posting_date is None:
-        warnings.append(f"A row on page {page_number} has an invalid posting date.")
+        warnings.append(f"A row on page {pending.page} has an invalid posting date.")
     if effective_text and effective_date is None:
-        warnings.append(f"A row on page {page_number} has an invalid payment date.")
-
-    try:
-        debit = _money(row[5])
-        credit = _money(row[6])
-        balance = _money(row[7])
-    except ValueError:
-        warnings.append(
-            f"A row on page {page_number} was skipped because its amount could not be parsed."
-        )
-        return None
+        warnings.append(f"A row on page {pending.page} has an invalid payment date.")
 
     return Transaction(
-        page=page_number,
+        page=pending.page,
         posting_date=posting_date,
         effective_date=effective_date,
-        description=_clean_text(row[8]),
-        debit=debit,
-        credit=credit,
-        balance=balance,
-        reference=row[3] or row[4] or row[9] or None,
+        description=_clean_text(pending.description),
+        debit=pending.debit,
+        credit=pending.credit,
+        balance=pending.balance,
+        reference=(pending.other_reference or pending.bank_reference or pending.cheque_no or None),
     )
+
+
+def _table_date(value: str) -> date | str | None:
+    text = _date_text(value)
+    if not text:
+        return None
+    parsed = parse_date(text)
+    return parsed if parsed is not None else text
 
 
 def _date_text(value: str) -> str:
@@ -171,15 +234,6 @@ def _row_cells(row: list[str]) -> list[str]:
 
 def _is_date(value: str) -> bool:
     return _DATE_PATTERN.match(value) is not None
-
-
-def _clean_transaction(transaction: Transaction) -> Transaction:
-    return replace(transaction, description=_clean_text(transaction.description))
-
-
-def _money(value: str) -> Decimal | None:
-    """Parse an OCTOBIZ money cell; the layout uses comma thousands and dot decimals."""
-    return parse_money(value, thousands=",", decimal=".")
 
 
 def _clean_text(value: str) -> str:

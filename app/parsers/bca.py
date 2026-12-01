@@ -4,22 +4,23 @@ Ported from the legacy ``BCA`` class. BCA rows do not draw reliable column
 borders, so the table is found with explicit vertical lines. The lines separate
 the date, description, branch, mutation, and balance columns.
 
-The legacy parser records dates as ``dd/mm`` and never carries a year. This port
-reads the statement period from the first page and applies its year so the typed
-model can store a real ``date``. When the period cannot be read, the date stays
-``None`` and the result carries one warning.
+The legacy parser collects the raw rows from every page and processes them in one
+pass, keeps ``SALDO AKHIR`` as a closing row, and records dates as ``dd/mm``. This
+port preserves those rules. The legacy table keeps ``date``, ``description``,
+``branch``, ``db``, ``cr``, and ``balance``; the unified ``Transaction`` resolves
+the year from the statement period for JSON consumers.
 """
 
 import re
-from dataclasses import replace
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-from app.domain.models import ParseResult, Transaction
+from app.domain.models import ParseResult, Table, TableColumn, Transaction
 from app.parsers.document import open_statement, page_count
-from app.parsers.money import parse_money
+from app.parsers.money import try_parse_money
 from app.parsers.period import parse_day_month, period_bounds
 
 # X positions (in points) that separate the BCA table columns. They come from the
@@ -34,6 +35,27 @@ _DATE_PATTERN = re.compile(r"^\d{2}/\d{2}$")
 # malformed row cannot raise an IndexError.
 _REQUIRED_COLUMNS = 5
 
+_LEGACY_COLUMNS: tuple[TableColumn, ...] = (
+    TableColumn("date"),
+    TableColumn("description"),
+    TableColumn("branch"),
+    TableColumn("db", "money"),
+    TableColumn("cr", "money"),
+    TableColumn("balance", "money"),
+)
+
+
+@dataclass(slots=True)
+class _Pending:
+    page: int
+    date_text: str
+    posting_date: date | None
+    description: str
+    branch: str
+    debit: Decimal | None
+    credit: Decimal | None
+    balance: Decimal | None
+
 
 class BCAParser:
     """Extract BCA transactions from a text-based statement."""
@@ -46,7 +68,7 @@ class BCAParser:
     def parse(self, pdf_path: Path) -> ParseResult:
         """Extract every BCA transaction in document order."""
         warnings: list[str] = []
-        transactions: list[Transaction] = []
+        raw_rows: list[tuple[list[str | None], int]] = []
         pages = 0
 
         with open_statement(pdf_path) as pdf:
@@ -67,50 +89,44 @@ class BCAParser:
             }
 
             for page_number, page in enumerate(pdf.pages, start=1):
-                table = page.dedupe_chars().find_table(table_settings=table_settings)
-                if table is None:
+                found_table = page.dedupe_chars().find_table(table_settings=table_settings)
+                if found_table is None:
                     warnings.append(
                         f"No transaction table was found on page {page_number}; "
                         "the page was skipped."
                     )
                     continue
+                raw_rows.extend((row, page_number) for row in found_table.extract())
 
-                page_transactions, stop = _parse_rows(
-                    table.extract(), page_number, period, warnings
-                )
-                transactions.extend(page_transactions)
-                if stop:
-                    break
-
+        transactions, legacy_table = _parse_rows(raw_rows, period, warnings)
         return ParseResult(
             bank=self.code,
             transactions=tuple(transactions),
             warnings=tuple(warnings),
             metadata={"pages": pages, "parser_version": "1"},
+            table=legacy_table,
         )
 
 
 def _parse_rows(
-    raw_rows: list[list[str | None]],
-    page_number: int,
+    raw_rows: list[tuple[list[str | None], int]],
     period: tuple[date, date] | None,
     warnings: list[str],
-) -> tuple[list[Transaction], bool]:
-    """Turn one page's raw table into transactions.
-
-    Returns the rows and whether parsing should stop after this page, matching
-    the legacy ``break`` when the final balance appears.
-    """
+) -> tuple[list[Transaction], Table]:
+    """Turn the raw rows into the legacy table and unified transactions."""
     transactions: list[Transaction] = []
-    current: Transaction | None = None
+    table_rows: list[tuple[str | Decimal | None, ...]] = []
+    current: _Pending | None = None
 
     def flush() -> None:
         nonlocal current
-        if current is not None:
-            transactions.append(replace(current, description=_clean_text(current.description)))
-            current = None
+        if current is None:
+            return
+        transactions.append(_to_transaction(current))
+        table_rows.append(_table_row(current))
+        current = None
 
-    for raw_row in raw_rows:
+    for raw_row, page_number in raw_rows:
         row = _row_cells(raw_row)
 
         if _is_continuation(row) or _is_opening_marker(row):
@@ -118,33 +134,29 @@ def _parse_rows(
             continue
 
         if _is_closing_marker(row):
-            # The legacy code replaced the pending row with the closing row and
-            # lost the last real transaction on the final page. Flush first so
-            # that row is not dropped.
-            flush()
-            closing = _closing_transaction(row, page_number, warnings)
-            if closing is not None:
-                transactions.append(closing)
-            return transactions, True
+            # The legacy parser replaces the pending row with the closing row and
+            # stops, so the last real transaction is not emitted. Keep that rule.
+            current = _closing_pending(row, page_number)
+            break
 
         if _is_short_date(row[0]):
             flush()
-            current = _new_transaction(row, page_number, period, warnings)
+            current = _new_pending(row, page_number, period, warnings)
             continue
 
         if current is not None and row[1]:
-            current = replace(current, description=f"{current.description} {row[1]}")
+            current.description = f"{current.description} {row[1]}"
 
     flush()
-    return transactions, False
+    return transactions, Table(columns=_LEGACY_COLUMNS, rows=tuple(table_rows))
 
 
-def _new_transaction(
+def _new_pending(
     row: list[str],
     page_number: int,
     period: tuple[date, date] | None,
     warnings: list[str],
-) -> Transaction | None:
+) -> _Pending:
     mutation = row[3]
     if mutation.endswith(" DB"):
         debit_text = mutation.removesuffix(" DB")
@@ -153,51 +165,56 @@ def _new_transaction(
         debit_text = ""
         credit_text = mutation
 
-    try:
-        debit = _money(debit_text)
-        credit = _money(credit_text)
-        balance = _money(row[4])
-    except ValueError:
-        warnings.append(
-            f"A row on page {page_number} was skipped because its amount could not be parsed."
-        )
-        return None
-
     posting_date = parse_day_month(row[0], period)
     if period is not None and posting_date is None:
         warnings.append(f"A row on page {page_number} has an invalid date.")
 
-    return Transaction(
+    return _Pending(
         page=page_number,
+        date_text=row[0],
         posting_date=posting_date,
-        effective_date=None,
-        description=_clean_text(row[1]),
-        debit=debit,
-        credit=credit,
-        balance=balance,
-        branch=row[2] or None,
+        description=row[1],
+        branch=row[2],
+        debit=try_parse_money(debit_text, thousands=",", decimal="."),
+        credit=try_parse_money(credit_text, thousands=",", decimal="."),
+        balance=try_parse_money(row[4], thousands=",", decimal="."),
     )
 
 
-def _closing_transaction(
-    row: list[str],
-    page_number: int,
-    warnings: list[str],
-) -> Transaction | None:
-    try:
-        balance = _money(row[3])
-    except ValueError:
-        warnings.append(
-            f"A row on page {page_number} was skipped because its amount could not be parsed."
-        )
-        return None
-
-    return Transaction(
+def _closing_pending(row: list[str], page_number: int) -> _Pending:
+    return _Pending(
         page=page_number,
+        date_text="",
         posting_date=None,
+        description=row[1].replace(":", "").strip(),
+        branch="",
+        debit=None,
+        credit=None,
+        balance=try_parse_money(row[3], thousands=",", decimal="."),
+    )
+
+
+def _to_transaction(pending: _Pending) -> Transaction:
+    return Transaction(
+        page=pending.page,
+        posting_date=pending.posting_date,
         effective_date=None,
-        description=_clean_text(row[1].replace(":", "")),
-        balance=balance,
+        description=_clean_text(pending.description),
+        debit=pending.debit,
+        credit=pending.credit,
+        balance=pending.balance,
+        branch=pending.branch or None,
+    )
+
+
+def _table_row(pending: _Pending) -> tuple[str | Decimal | None, ...]:
+    return (
+        pending.date_text,
+        _clean_text(pending.description),
+        pending.branch,
+        pending.debit,
+        pending.credit,
+        pending.balance,
     )
 
 
@@ -222,11 +239,6 @@ def _is_closing_marker(row: list[str]) -> bool:
 
 def _is_short_date(value: str) -> bool:
     return _DATE_PATTERN.fullmatch(value) is not None
-
-
-def _money(value: str) -> Decimal | None:
-    """Parse a BCA money cell; the layout uses comma thousands and dot decimals."""
-    return parse_money(value, thousands=",", decimal=".")
 
 
 def _clean_text(value: str) -> str:

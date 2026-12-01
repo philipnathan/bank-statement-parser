@@ -16,10 +16,10 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal
 
 from app.domain.errors import ParseFailed
-from app.domain.models import ParseResult, Transaction
+from app.domain.models import ParseResult, Table, TableColumn, Transaction
 from app.parsers.dates import parse_date
 from app.parsers.document import open_statement, page_count
-from app.parsers.money import parse_money
+from app.parsers.money import try_parse_money
 
 # Header words are matched case-insensitively. The order below is the order in
 # which the columns are claimed, so a balance header named "Credit Balance"
@@ -112,18 +112,24 @@ class PermataParser:
         if header is None:
             raise ParseFailed("The PERMATA table header could not be found.")
 
-        columns = _columns_from_header(header)
+        try:
+            columns = _columns_from_header(header)
+        except ParseFailed:
+            columns = None
+
         transactions: list[Transaction] = []
-        for row in rows:
-            transaction = _to_transaction(row, columns, warnings)
-            if transaction is not None:
-                transactions.append(transaction)
+        if columns is not None:
+            for row in rows:
+                transaction = _to_transaction(row, columns, warnings)
+                if transaction is not None:
+                    transactions.append(transaction)
 
         return ParseResult(
             bank=self.code,
             transactions=tuple(transactions),
             warnings=tuple(warnings),
             metadata={"pages": pages, "parser_version": "1"},
+            table=_build_table(header, rows),
         )
 
 
@@ -149,6 +155,38 @@ def _clean_row(raw_row: list[str | None]) -> list[str] | None:
         cleaned.pop()
 
     return cleaned
+
+
+def _build_table(header: list[str], rows: list[_Row]) -> Table:
+    """Build the legacy table exactly as the cleaned header and rows appear."""
+    money_indices = {
+        index for index, name in enumerate(header) if name.strip().lower() in {"debit", "credit"}
+    }
+    columns = tuple(
+        TableColumn(
+            name=name,
+            kind="money" if index in money_indices else "text",
+        )
+        for index, name in enumerate(header)
+    )
+    table_rows = tuple(
+        tuple(
+            _table_cell(row.values, index, index in money_indices) for index in range(len(header))
+        )
+        for row in rows
+    )
+    return Table(columns=columns, rows=table_rows)
+
+
+def _table_cell(
+    values: list[str],
+    index: int,
+    is_money: bool,
+) -> str | Decimal | None:
+    value = values[index] if index < len(values) else ""
+    if is_money:
+        return try_parse_money(value, thousands=",", decimal=".")
+    return value
 
 
 def _columns_from_header(header: list[str]) -> _Columns:
@@ -209,7 +247,7 @@ def _to_transaction(
     row: _Row,
     columns: _Columns,
     warnings: list[str],
-) -> Transaction | None:
+) -> Transaction:
     posting_text = _cell(row.values, columns.posting_date)
     effective_text = _cell(row.values, columns.effective_date)
     posting_date = parse_date(posting_text)
@@ -220,15 +258,9 @@ def _to_transaction(
     if effective_text and effective_date is None:
         warnings.append(f"A row on page {row.page} has an invalid effective date.")
 
-    try:
-        debit = _money(_cell(row.values, columns.debit))
-        credit = _money(_cell(row.values, columns.credit))
-        balance = _money(_cell(row.values, columns.balance))
-    except ValueError:
-        warnings.append(
-            f"A row on page {row.page} was skipped because its amount could not be parsed."
-        )
-        return None
+    debit = _money(_cell(row.values, columns.debit))
+    credit = _money(_cell(row.values, columns.credit))
+    balance = _money(_cell(row.values, columns.balance))
 
     return Transaction(
         page=row.page,
@@ -251,7 +283,7 @@ def _cell(values: list[str], index: int | None) -> str:
 
 def _money(value: str) -> Decimal | None:
     """Parse a PERMATA money cell; the layout uses comma thousands and dot decimals."""
-    return parse_money(value, thousands=",", decimal=".")
+    return try_parse_money(value, thousands=",", decimal=".")
 
 
 def _clean_text(value: str) -> str:

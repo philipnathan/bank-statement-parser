@@ -14,15 +14,26 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-from app.domain.models import ParseResult, Transaction
+from app.domain.models import ParseResult, Table, TableColumn, Transaction
 from app.parsers.dates import parse_date
 from app.parsers.document import open_statement, page_count
-from app.parsers.money import parse_money
+from app.parsers.money import try_parse_money
 
 # The eight columns the legacy parser keeps: posting date, effective date,
 # branch, journal, description, amount, DB/CR, balance.
 _COLUMN_COUNT = 8
 _LEDGER_MARKER = "Ledger Balance"
+
+_LEGACY_COLUMNS: tuple[TableColumn, ...] = (
+    TableColumn("Posting Date"),
+    TableColumn("Effective Date"),
+    TableColumn("Branch"),
+    TableColumn("Journal"),
+    TableColumn("Transaction Description"),
+    TableColumn("Amount", "money"),
+    TableColumn("DB/CR"),
+    TableColumn("Balance", "money"),
+)
 
 
 @dataclass(slots=True)
@@ -78,17 +89,15 @@ class BNIParser:
                         rows.append(_Row(values=normalized, page=page_number))
 
         stitched = _stitched_rows(rows)
-        transactions: list[Transaction] = []
-        for row in stitched[1:]:
-            transaction = _to_transaction(row, warnings)
-            if transaction is not None:
-                transactions.append(transaction)
+        data_rows = stitched[1:]
+        transactions = [_to_transaction(row, warnings) for row in data_rows]
 
         return ParseResult(
             bank=self.code,
             transactions=tuple(transactions),
             warnings=tuple(warnings),
             metadata={"pages": pages, "parser_version": "1"},
+            table=_build_table(data_rows),
         )
 
 
@@ -154,7 +163,7 @@ def _stitch_values(main: list[str], continuation: list[str]) -> list[str]:
     return values
 
 
-def _to_transaction(row: _Row, warnings: list[str]) -> Transaction | None:
+def _to_transaction(row: _Row, warnings: list[str]) -> Transaction:
     values = row.values
     posting_text = _date_part(values[0])
     effective_text = _date_part(values[1])
@@ -166,14 +175,8 @@ def _to_transaction(row: _Row, warnings: list[str]) -> Transaction | None:
     if effective_text and effective_date is None:
         warnings.append(f"A row on page {row.page} has an invalid effective date.")
 
-    try:
-        amount = _money(values[5])
-        balance = _money(values[7])
-    except ValueError:
-        warnings.append(
-            f"A row on page {row.page} was skipped because its amount could not be parsed."
-        )
-        return None
+    amount = _money(values[5])
+    balance = _money(values[7])
 
     direction = values[6].strip().upper()
     debit: Decimal | None = None
@@ -199,6 +202,24 @@ def _to_transaction(row: _Row, warnings: list[str]) -> Transaction | None:
     )
 
 
+def _build_table(rows: list[_Row]) -> Table:
+    """Build the eight legacy columns exactly as the legacy DataFrame held them."""
+    table_rows = tuple(
+        (
+            _date_part(row.values[0]),
+            _date_part(row.values[1]),
+            row.values[2],
+            row.values[3],
+            _clean_text(row.values[4]),
+            _money(row.values[5]),
+            row.values[6],
+            _money(row.values[7]),
+        )
+        for row in rows
+    )
+    return Table(columns=_LEGACY_COLUMNS, rows=table_rows)
+
+
 def _date_part(value: str) -> str:
     """Drop the time part that BNI appends to its date cells."""
     return value.split(" ", 1)[0].strip()
@@ -206,7 +227,7 @@ def _date_part(value: str) -> str:
 
 def _money(value: str) -> Decimal | None:
     """Parse a BNI money cell; the layout uses comma thousands and dot decimals."""
-    return parse_money(value, thousands=",", decimal=".")
+    return try_parse_money(value, thousands=",", decimal=".")
 
 
 def _clean_text(value: str) -> str:
